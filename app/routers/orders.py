@@ -71,8 +71,9 @@ def create_order(
             )
         )
 
+    # Só o webhook da Asaas (ou o admin) libera o pedido
     order = models.Order(
-        status="pendente",
+        status="aguardando_pagamento",
         total=total,
         customer_id=customer.id,
         customer_email=customer.email,
@@ -111,13 +112,16 @@ def checkout(
     db: Session = Depends(get_db),
     customer: models.Customer = Depends(get_current_customer),
 ):
-    """Confirmação de pagamento feita pelo próprio cliente. Enquanto não há um
-    provedor real (Pix/cartão), o pagamento é confirmado instantaneamente aqui."""
-    order = db.get(models.Order, order_id)
+    """Abre um pacote já pago (ou presenteado). Não confirma pagamento."""
+    order = db.get(models.Order, order_id, with_for_update=True)
     if not order:
         raise HTTPException(404, "Pedido não encontrado")
     if order.customer_id != customer.id:
         raise HTTPException(403, "Este pedido não pertence a você")
+    if order.status == "aguardando_pagamento":
+        raise HTTPException(402, "O pagamento deste pedido ainda não foi confirmado")
+    if order.status != "pendente":
+        raise HTTPException(400, "Este pedido não está disponível para abrir")
 
     pulls_result = _finalize_order(db, order)
     return {"ok": True, "pulls": pulls_result}

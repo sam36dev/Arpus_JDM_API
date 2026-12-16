@@ -1,11 +1,12 @@
 import os
 import json
+import re
 from datetime import date, datetime, timedelta
 from typing import Any
 
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -100,9 +101,27 @@ def _get_or_create_asaas_customer(customer: models.Customer) -> str:
         return r.json()["id"]
 
 
+PAID_STATUSES = {"RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"}
+
+
+def _fetch_asaas_payment(payment_id: str) -> dict | None:
+    """Busca a cobrança direto na Asaas. None = não existe na nossa conta.
+    Em falha de consulta responde 503, para a Asaas reenviar o aviso depois."""
+    try:
+        with httpx.Client(timeout=8) as http:
+            r = http.get(f"{ASAAS_BASE}/payments/{payment_id}", headers=_headers())
+    except httpx.HTTPError:
+        raise HTTPException(503, "Não foi possível confirmar a cobrança na Asaas")
+    if r.status_code == 404:
+        return None
+    if not r.is_success:
+        raise HTTPException(503, "Não foi possível confirmar a cobrança na Asaas")
+    return r.json()
+
+
 class CheckoutItem(BaseModel):
     product_id: int
-    quantity: int = 1
+    quantity: int = Field(1, ge=1)
 
 
 class CheckoutCreate(BaseModel):
@@ -354,7 +373,8 @@ def order_payment_status(
 
 @router.post("/webhook")
 def asaas_webhook(body: Any = Body(default=None), db: Session = Depends(get_db)):
-    """Webhook da Asaas — sem autenticação (chamado pelo servidor da Asaas)."""
+    """Webhook da Asaas. A rota é pública, então o conteúdo recebido não é
+    confiável: a cobrança é sempre conferida na API da Asaas antes de liberar."""
     if not body:
         return {"ok": True}
 
@@ -362,8 +382,16 @@ def asaas_webhook(body: Any = Body(default=None), db: Session = Depends(get_db))
     if event not in ("PAYMENT_CONFIRMED", "PAYMENT_RECEIVED"):
         return {"ok": True}
 
-    payment = body.get("payment", {})
-    external_ref = payment.get("externalReference", "")
+    received = body.get("payment")
+    payment_id = received.get("id") if isinstance(received, dict) else None
+    if not isinstance(payment_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", payment_id):
+        return {"ok": True}
+
+    payment = _fetch_asaas_payment(payment_id)
+    if not payment or payment.get("status") not in PAID_STATUSES:
+        return {"ok": True}
+
+    external_ref = payment.get("externalReference") or ""
     if not external_ref:
         return {"ok": True}
 
@@ -373,7 +401,7 @@ def asaas_webhook(body: Any = Body(default=None), db: Session = Depends(get_db))
         return {"ok": True}
 
     for oid in order_ids:
-        order = db.get(models.Order, oid)
+        order = db.get(models.Order, oid, with_for_update=True)
         if not order or order.status != "aguardando_pagamento":
             continue
 

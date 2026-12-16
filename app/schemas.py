@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SpecItem(BaseModel):
@@ -231,7 +231,7 @@ class CustomerLoginOut(BaseModel):
 
 class OrderItemCreate(BaseModel):
     product_id: int
-    quantity: int = 1
+    quantity: int = Field(1, ge=1)
 
 
 class OrderCreate(BaseModel):
