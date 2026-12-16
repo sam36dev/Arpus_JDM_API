@@ -13,6 +13,7 @@ from .. import models
 from ..auth import get_current_customer
 from ..database import get_db
 from .orders import _finalize_order
+from .shipping import quote_shipping
 
 BR_OFFSET = timedelta(hours=-3)
 
@@ -27,13 +28,17 @@ def _next_schedule_utc() -> datetime:
         sched_br = (now_br + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
     return sched_br - BR_OFFSET
 
-def _create_shipping_chamado(db: Session, order: models.Order) -> None:
+PICKUP_LABEL = "Retirar na loja"
+
+
+def _create_shipping_chamado(db: Session, order: models.Order, charge_info: str | None = None) -> None:
     arthur = (
         db.query(models.Conta)
         .filter(models.Conta.buyer_name.ilike("%arthur%"))
         .first()
     )
     customer = order.customer
+    pickup = PICKUP_LABEL in (charge_info or "")
     name = customer.name if customer else (order.customer_email or "Cliente")
     lines = [f"Cliente: {name}"]
     if customer:
@@ -43,7 +48,7 @@ def _create_shipping_chamado(db: Session, order: models.Order) -> None:
             customer.address_city, customer.address_state, customer.address_cep,
         ]
         addr = ", ".join(p for p in parts if p)
-        if addr:
+        if addr and not pickup:
             lines.append(f"Endereço: {addr}")
         if customer.phone:
             lines.append(f"Tel: {customer.phone}")
@@ -53,8 +58,10 @@ def _create_shipping_chamado(db: Session, order: models.Order) -> None:
         pname = product.name if product else f"#{item.product_id}"
         lines.append(f"  - {pname} x{item.quantity}")
     lines.append(f"Total: R$ {order.total:.2f}")
+    if charge_info:
+        lines.append(charge_info)
     db.add(models.Chamado(
-        title=f"Despachar pedido #{order.id} — {name}",
+        title=f"{'Separar retirada do' if pickup else 'Despachar'} pedido #{order.id} — {name}",
         description="\n".join(lines),
         hours=72,
         conta_id=arthur.id if arthur else None,
@@ -128,6 +135,23 @@ class CheckoutCreate(BaseModel):
     items: list[CheckoutItem]
     billing_type: str  # PIX | BOLETO | CREDIT_CARD
     coupon: str | None = None
+    shipping_service_id: int | None = None  # opção escolhida no carrinho
+    shipping_price: float | None = None     # preço que o cliente viu
+    pickup: bool = False                    # retirar na loja, sem frete
+
+
+def _confirm_shipping(customer: models.Customer, quantity: int, payload: CheckoutCreate) -> tuple[float, str]:
+    """Recota o frete para o endereço de entrega: o preço enviado pelo navegador
+    só serve para garantir que o cliente paga exatamente o que viu."""
+    if payload.shipping_service_id is None or payload.shipping_price is None:
+        raise HTTPException(400, "Volte ao carrinho, atualize a página e calcule o frete")
+    if not customer.address_cep:
+        raise HTTPException(400, "Complete seu endereço antes de finalizar a compra")
+    options = quote_shipping(customer.address_cep, quantity)
+    option = next((o for o in options if o["id"] == payload.shipping_service_id), None)
+    if option is None or abs(option["price"] - payload.shipping_price) > 0.01:
+        raise HTTPException(409, "O valor do frete mudou. Volte ao carrinho e calcule de novo")
+    return option["price"], f"{option['company']} {option['name']}".strip()
 
 
 @router.get("/coupon/check")
@@ -166,6 +190,48 @@ def payment_checkout(
         raise HTTPException(400, "Tipo de pagamento inválido")
 
     asaas_billing_type = "UNDEFINED" if billing_type == "CREDIT_CARD" else billing_type
+
+    # Coupon lookup — DB first, fallback to legacy hardcoded dict
+    discount_pct = 0.0
+    free_shipping_coupon = False
+    full_discount_coupon = False
+    if payload.coupon:
+        from .. import models as _models
+        coupon_obj = db.query(_models.Coupon).filter(
+            _models.Coupon.code == payload.coupon.upper(),
+            _models.Coupon.is_active == True,
+        ).first()
+        if coupon_obj and (coupon_obj.expires_at is None or coupon_obj.expires_at > datetime.utcnow()):
+            if coupon_obj.type == "full_discount":
+                full_discount_coupon = True
+            elif coupon_obj.type == "free_shipping":
+                free_shipping_coupon = True
+            elif coupon_obj.type == "percent":
+                discount_pct = coupon_obj.value
+                if coupon_obj.free_shipping:
+                    free_shipping_coupon = True
+        else:
+            discount_pct = VALID_COUPONS.get(payload.coupon.upper(), 0)
+
+    # Frete só para itens físicos, confirmado antes de mexer em estoque e pedidos
+    physical_qty = 0
+    physical_subtotal = 0.0
+    for ci in payload.items:
+        product = db.get(models.Product, ci.product_id)
+        if product and not product.is_pack:
+            physical_qty += ci.quantity
+            physical_subtotal += product.price * ci.quantity
+    shipping = 0.0
+    shipping_name = None
+    pickup = payload.pickup and physical_qty > 0
+    if physical_qty and not pickup and physical_subtotal < 500 and not free_shipping_coupon and not full_discount_coupon:
+        shipping, shipping_name = _confirm_shipping(customer, physical_qty, payload)
+
+    description = "Pedido ARPUS JDM"
+    if pickup:
+        description += f" - {PICKUP_LABEL}"
+    elif shipping_name:
+        description += f" - Frete {shipping_name}: R$ {shipping:.2f}"
 
     # Separate packs (one order per unit) from physical items (one combined order)
     pack_orders: list[models.Order] = []
@@ -219,28 +285,6 @@ def payment_checkout(
     order_ids = [o.id for o in all_orders]
     external_ref = ",".join(str(i) for i in order_ids)
 
-    # Coupon lookup — DB first, fallback to legacy hardcoded dict
-    discount_pct = 0.0
-    free_shipping_coupon = False
-    full_discount_coupon = False
-    if payload.coupon:
-        from .. import models as _models
-        coupon_obj = db.query(_models.Coupon).filter(
-            _models.Coupon.code == payload.coupon.upper(),
-            _models.Coupon.is_active == True,
-        ).first()
-        if coupon_obj and (coupon_obj.expires_at is None or coupon_obj.expires_at > datetime.utcnow()):
-            if coupon_obj.type == "full_discount":
-                full_discount_coupon = True
-            elif coupon_obj.type == "free_shipping":
-                free_shipping_coupon = True
-            elif coupon_obj.type == "percent":
-                discount_pct = coupon_obj.value
-                if coupon_obj.free_shipping:
-                    free_shipping_coupon = True
-        else:
-            discount_pct = VALID_COUPONS.get(payload.coupon.upper(), 0)
-
     # Desconto de marca: 10% em miniaturas quando qty >= 3 da mesma brand
     brand_qty: dict[str, float] = {}
     brand_subtotal: dict[str, float] = {}
@@ -255,10 +299,6 @@ def payment_checkout(
     )
 
     discount_amt = subtotal * discount_pct / 100 + brand_discount_amt
-
-    # Shipping applies only to non-pack items
-    non_pack_subtotal = sum(p.price * q for p, q in other_items)
-    shipping = 0.0 if (not other_items or non_pack_subtotal >= 500 or free_shipping_coupon or full_discount_coupon) else 49.90
 
     total = round(max(subtotal - discount_amt + shipping, 0.01), 2)
 
@@ -288,7 +328,7 @@ def payment_checkout(
             else:
                 try:
                     _finalize_order(db, o)
-                    _create_shipping_chamado(db, o)
+                    _create_shipping_chamado(db, o, description)
                 except Exception:
                     o.status = "pago"
         db.commit()
@@ -313,7 +353,7 @@ def payment_checkout(
                     "value": total,
                     "dueDate": due_date,
                     "externalReference": external_ref,
-                    "description": "Pedido ARPUS JDM",
+                    "description": description,
                 },
                 headers=_headers(),
             )
@@ -415,7 +455,7 @@ def asaas_webhook(body: Any = Body(default=None), db: Session = Depends(get_db))
         else:
             try:
                 _finalize_order(db, order)
-                _create_shipping_chamado(db, order)
+                _create_shipping_chamado(db, order, payment.get("description"))
             except Exception:
                 order.status = "pago"
                 db.commit()

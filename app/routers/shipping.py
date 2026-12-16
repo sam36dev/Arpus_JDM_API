@@ -21,16 +21,16 @@ class ShippingRequest(BaseModel):
     quantity: int = 1
 
 
-@router.post("/calculate")
-async def calculate_shipping(payload: ShippingRequest):
+def quote_shipping(cep: str, quantity: int) -> list[dict]:
+    """Cota o frete no Melhor Envio, da opção mais barata para a mais cara."""
     if not MELHOR_ENVIO_TOKEN:
         raise HTTPException(500, "Token do Melhor Envio não configurado")
 
-    cep = payload.cep.replace("-", "").replace(".", "").strip()
+    cep = cep.replace("-", "").replace(".", "").strip()
     if len(cep) != 8 or not cep.isdigit():
         raise HTTPException(400, "CEP inválido")
 
-    qty = max(1, payload.quantity)
+    qty = max(1, quantity)
     weight = round(qty * ITEM_WEIGHT_KG, 2)
 
     body = {
@@ -55,9 +55,9 @@ async def calculate_shipping(payload: ShippingRequest):
         "User-Agent": "Arpus JDM (samueldesenvolvedor36@gmail.com)",
     }
 
-    async with httpx.AsyncClient() as client:
+    with httpx.Client() as client:
         try:
-            resp = await client.post(MELHOR_ENVIO_URL, json=body, headers=headers, timeout=15)
+            resp = client.post(MELHOR_ENVIO_URL, json=body, headers=headers, timeout=15)
             resp.raise_for_status()
             data = resp.json()
         except httpx.HTTPStatusError as e:
@@ -79,3 +79,8 @@ async def calculate_shipping(payload: ShippingRequest):
 
     options.sort(key=lambda x: x["price"])
     return options
+
+
+@router.post("/calculate")
+def calculate_shipping(payload: ShippingRequest):
+    return quote_shipping(payload.cep, payload.quantity)
