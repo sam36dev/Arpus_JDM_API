@@ -40,7 +40,7 @@ BATMAN_PACK_FLAG = "pack-batman-2026-12"
 
 def seed_batman_pack(db: Session) -> None:
     """Pack Batman: 1 carta da coleção BATMAN, R$ 14,99, à venda até 15/02/2027.
-    Quem compra um Batmóvel ganha um. Roda uma vez só: depois, vale o que o admin mudar."""
+    Quem compra um Batmóvel ganha um, mesmo depois dessa data. Roda uma vez só: depois, vale o que o admin mudar."""
     from datetime import datetime
 
     from sqlalchemy import func, or_

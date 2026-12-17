@@ -45,7 +45,7 @@ def _finalize_order(db: Session, order: models.Order) -> list[dict]:
 
 def grant_gift_packs(db: Session, order: models.Order) -> int:
     """Quem compra um produto com brinde ganha 1 pacote por unidade, para abrir
-    em Meus Pacotes. Só enquanto o pacote do brinde estiver à venda."""
+    em Meus Pacotes. Vale mesmo depois que o pacote sai de venda."""
     if not order.customer_id:
         return 0
     given = 0
@@ -53,7 +53,7 @@ def grant_gift_packs(db: Session, order: models.Order) -> int:
         product = db.get(models.Product, item.product_id)
         promo = product.promo if product else None
         gift = promo.gift_pack if promo else None
-        if not gift or not gift.is_pack or sale_ended(gift):
+        if not gift or not gift.is_pack:
             continue
         for _ in range(item.quantity):
             g = models.Order(
