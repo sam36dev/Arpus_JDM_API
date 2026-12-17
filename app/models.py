@@ -182,6 +182,16 @@ class PaymentCharge(Base):
     expires_at = Column(DateTime, nullable=False)
 
 
+class OrderDelivery(Base):
+    """Entrega de um pedido com itens físicos."""
+    __tablename__ = "order_deliveries"
+
+    order_id = Column(Integer, ForeignKey("orders.id"), primary_key=True)
+    method = Column(String, nullable=True)  # transportadora, "Frete grátis" ou "Retirar na loja"
+    price = Column(Float, nullable=True)
+    sent_at = Column(DateTime, nullable=True)
+
+
 class OrderItem(Base):
     __tablename__ = "order_items"
 

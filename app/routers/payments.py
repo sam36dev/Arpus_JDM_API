@@ -388,6 +388,11 @@ def payment_checkout(
         ]
         db.add(other_order)
         db.flush()
+        db.add(models.OrderDelivery(
+            order_id=other_order.id,
+            method=PICKUP_LABEL if pickup else shipping_name or "Frete grátis",
+            price=shipping,
+        ))
 
     db.commit()
 

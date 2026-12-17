@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 
 from .database import Base, SessionLocal, engine
 from .limiter import limiter
-from .routers import admin, cards, chamados, collections, contas, customers, orders, payments, products, rarities, shipping
+from .routers import admin, cards, chamados, collections, contas, customers, orders, payments, products, purchases, rarities, shipping
 from .seed_data import seed_initial_data
 
 
@@ -24,7 +24,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="ARPUS JDM API", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="ARPUS JDM API", version="0.3.0", lifespan=lifespan)
 app.state.limiter = limiter
 
 @app.exception_handler(RateLimitExceeded)
@@ -56,6 +56,7 @@ app.include_router(collections.router)
 app.include_router(contas.router)
 app.include_router(chamados.router)
 app.include_router(payments.router)
+app.include_router(purchases.router)
 app.include_router(shipping.router)
 
 
