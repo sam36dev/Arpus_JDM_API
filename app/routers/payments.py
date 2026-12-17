@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -127,6 +127,30 @@ def _fetch_asaas_payment(payment_id: str) -> dict | None:
     return r.json()
 
 
+# Parcelamento no cartão
+MAX_INSTALLMENTS = 6
+INTEREST_FREE_INSTALLMENTS = 3
+INTEREST_FREE_MIN = 300.0   # produtos já com desconto, sem frete
+MONTHLY_INTEREST = 0.0299   # pago pelo cliente
+MIN_INSTALLMENT_VALUE = 5.0
+
+
+def installment_options(total: float, products_total: float) -> list[dict]:
+    """Opções de parcelamento. Única fonte da regra: a loja só exibe o resultado."""
+    free_up_to = INTEREST_FREE_INSTALLMENTS if round(products_total, 2) >= INTEREST_FREE_MIN else 1
+    options = [{"count": 1, "value": total, "total": total, "interest_free": True}]
+    for n in range(2, MAX_INSTALLMENTS + 1):
+        if n <= free_up_to:
+            value, plan_total = round(total / n, 2), total
+        else:
+            value = round(total * MONTHLY_INTEREST / (1 - (1 + MONTHLY_INTEREST) ** -n), 2)
+            plan_total = round(value * n, 2)
+        if value < MIN_INSTALLMENT_VALUE:
+            break
+        options.append({"count": n, "value": value, "total": plan_total, "interest_free": n <= free_up_to})
+    return options
+
+
 HOLD_TIME = {"PIX": timedelta(minutes=30), "CREDIT_CARD": timedelta(hours=1)}
 RELEASE_INTERVAL = 60  # segundos entre varreduras
 _last_release = 0.0
@@ -197,8 +221,11 @@ def _settle_charge(db: Session, charge_id: int) -> None:
                 charge.status = "revisar"
                 db.commit()
             return
+        # Parcelado: cancela o parcelamento inteiro, não só a primeira parcela
+        plan_id = payment.get("installment")
+        path = f"installments/{plan_id}" if plan_id else f"payments/{charge.payment_id}"
         with httpx.Client(timeout=8) as http:
-            r = http.delete(f"{ASAAS_BASE}/payments/{charge.payment_id}", headers=_headers())
+            r = http.delete(f"{ASAAS_BASE}/{path}", headers=_headers())
         if not r.is_success:
             return
     charge.status = "cancelada"
@@ -245,6 +272,8 @@ class CheckoutCreate(BaseModel):
     shipping_service_id: int | None = None  # opção escolhida no carrinho
     shipping_price: float | None = None     # preço que o cliente viu
     pickup: bool = False                    # retirar na loja, sem frete
+    installments: int = Field(1, ge=1, le=MAX_INSTALLMENTS)
+    installments_total: float | None = None  # total parcelado que o cliente viu
 
 
 def _confirm_shipping(customer: models.Customer, quantity: int, payload: CheckoutCreate) -> tuple[float, str]:
@@ -279,6 +308,14 @@ def check_coupon(code: str, db: Session = Depends(get_db)):
     return {"valid": False, "type": None, "value": 0, "free_shipping": False}
 
 
+@router.get("/installments")
+def list_installments(
+    total: float = Query(gt=0, le=1_000_000),
+    products_total: float = Query(ge=0, le=1_000_000),
+):
+    return installment_options(round(total, 2), products_total)
+
+
 @router.post("/checkout")
 def payment_checkout(
     payload: CheckoutCreate,
@@ -298,6 +335,9 @@ def payment_checkout(
         raise HTTPException(400, "Tipo de pagamento inválido")
 
     release_expired_charges()
+
+    if payload.installments > 1 and billing_type != "CREDIT_CARD":
+        raise HTTPException(400, "Parcelamento disponível só no cartão")
 
     # Coupon lookup — DB first, fallback to legacy hardcoded dict
     discount_pct = 0.0
@@ -449,6 +489,18 @@ def payment_checkout(
         db.commit()
         return {"order_ids": order_ids, "free": True, "total": 0}
 
+    amount: dict = {"value": total}
+    if payload.installments > 1:
+        plan = next(
+            (p for p in installment_options(total, subtotal - discount_amt) if p["count"] == payload.installments),
+            None,
+        )
+        if not plan or payload.installments_total is None or abs(plan["total"] - payload.installments_total) > 0.01:
+            _cancel_orders(db, order_ids)
+            raise HTTPException(409, "O valor das parcelas mudou. Volte ao carrinho e tente de novo")
+        total = plan["total"]
+        amount = {"installmentCount": plan["count"], "totalValue": total}
+
     try:
         asaas_customer_id = _get_or_create_asaas_customer(customer)
     except Exception as e:
@@ -466,7 +518,7 @@ def payment_checkout(
                 json={
                     "customer": asaas_customer_id,
                     "billingType": billing_type,
-                    "value": total,
+                    **amount,
                     "dueDate": due_date,
                     "externalReference": external_ref,
                     "description": description,
