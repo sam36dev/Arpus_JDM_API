@@ -26,6 +26,7 @@ class CouponCreate(BaseModel):
     value: float = 0               # percentual 0-100 (type=percent)
     free_shipping: bool = False    # frete grátis independente do percentual
     hours: int | None = 48         # None = sem expiração
+    start_inactive: bool = False   # cria desligado; vale só depois de ativar
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -557,8 +558,8 @@ def create_coupon(
         type=payload.type,
         value=payload.value,
         free_shipping=payload.free_shipping,
-        expires_at=expires_at,
-        is_active=True,
+        expires_at=None if payload.start_inactive else expires_at,
+        is_active=not payload.start_inactive,
     )
     db.add(coupon)
     db.commit()
@@ -573,6 +574,31 @@ def list_coupons(
 ):
     coupons = db.query(models.Coupon).order_by(models.Coupon.created_at.desc()).all()
     return [_coupon_out(c) for c in coupons]
+
+
+class CouponActive(BaseModel):
+    active: bool
+
+
+@router.put("/coupons/{code}/active")
+def set_coupon_active(
+    code: str,
+    payload: CouponActive,
+    db: Session = Depends(get_db),
+    _admin: models.AdminUser = Depends(get_current_admin),
+):
+    """Liga o cupom por 1 hora (desconto total: 20 min, uso único) ou desliga."""
+    from datetime import timedelta
+    coupon = db.query(models.Coupon).filter(models.Coupon.code == code.upper()).first()
+    if not coupon:
+        raise HTTPException(404, "Cupom não encontrado")
+    coupon.is_active = payload.active
+    if payload.active:
+        minutes = 20 if coupon.type == "full_discount" else 60
+        coupon.expires_at = datetime.utcnow() + timedelta(minutes=minutes)
+    db.commit()
+    db.refresh(coupon)
+    return _coupon_out(coupon)
 
 
 @router.delete("/coupons/{code}")

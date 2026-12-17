@@ -79,7 +79,6 @@ ASAAS_BASE = (
     else "https://api.asaas.com/v3"
 )
 
-VALID_COUPONS = {"JDM10": 10, "TURBO20": 20, "NISMO15": 15}
 
 
 def _headers():
@@ -301,10 +300,6 @@ def check_coupon(code: str, db: Session = Depends(get_db)):
     if coupon_obj and (coupon_obj.expires_at is None or coupon_obj.expires_at > datetime.utcnow()):
         has_free_ship = bool(coupon_obj.free_shipping) or coupon_obj.type == "free_shipping"
         return {"valid": True, "type": coupon_obj.type, "value": coupon_obj.value, "free_shipping": has_free_ship}
-    # Fallback legacy
-    legacy_pct = VALID_COUPONS.get(upper, 0)
-    if legacy_pct:
-        return {"valid": True, "type": "percent", "value": legacy_pct, "free_shipping": False}
     return {"valid": False, "type": None, "value": 0, "free_shipping": False}
 
 
@@ -339,14 +334,14 @@ def payment_checkout(
     if payload.installments > 1 and billing_type != "CREDIT_CARD":
         raise HTTPException(400, "Parcelamento disponível só no cartão")
 
-    # Coupon lookup — DB first, fallback to legacy hardcoded dict
+    # Coupon lookup
     discount_pct = 0.0
     free_shipping_coupon = False
     full_discount_coupon = False
     if payload.coupon:
         from .. import models as _models
         coupon_obj = db.query(_models.Coupon).filter(
-            _models.Coupon.code == payload.coupon.upper(),
+            _models.Coupon.code == payload.coupon.upper().strip(),
             _models.Coupon.is_active == True,
         ).first()
         if coupon_obj and (coupon_obj.expires_at is None or coupon_obj.expires_at > datetime.utcnow()):
@@ -359,7 +354,8 @@ def payment_checkout(
                 if coupon_obj.free_shipping:
                     free_shipping_coupon = True
         else:
-            discount_pct = VALID_COUPONS.get(payload.coupon.upper(), 0)
+            # Nunca cobra sem o desconto que o cliente viu no carrinho
+            raise HTTPException(409, "Este cupom não está mais valendo. Volte ao carrinho para ver o valor atualizado")
 
     # Frete só para itens físicos, confirmado antes de mexer em estoque e pedidos
     physical_qty = 0
