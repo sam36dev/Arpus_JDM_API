@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from .. import models, schemas
 from ..auth import get_current_admin, get_current_customer
 from ..database import get_db
-from ..pack_logic import open_bonus_card, open_pack
+from ..pack_logic import open_bonus_card, open_pack, sale_ended
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
@@ -43,6 +43,31 @@ def _finalize_order(db: Session, order: models.Order) -> list[dict]:
     return pulls_result
 
 
+def grant_gift_packs(db: Session, order: models.Order) -> int:
+    """Quem compra um produto com brinde ganha 1 pacote por unidade, para abrir
+    em Meus Pacotes. Só enquanto o pacote do brinde estiver à venda."""
+    if not order.customer_id:
+        return 0
+    given = 0
+    for item in order.items:
+        product = db.get(models.Product, item.product_id)
+        promo = product.promo if product else None
+        gift = promo.gift_pack if promo else None
+        if not gift or not gift.is_pack or sale_ended(gift):
+            continue
+        for _ in range(item.quantity):
+            g = models.Order(
+                customer_id=order.customer_id,
+                customer_email=order.customer_email,
+                status="pendente",
+                total=0.0,
+            )
+            g.items = [models.OrderItem(product_id=gift.id, quantity=1, unit_price=0.0)]
+            db.add(g)
+            given += 1
+    return given
+
+
 @router.post("", response_model=schemas.OrderOut)
 def create_order(
     payload: schemas.OrderCreate,
@@ -58,6 +83,8 @@ def create_order(
         product = db.get(models.Product, item.product_id)
         if not product:
             raise HTTPException(404, f"Produto {item.product_id} não encontrado")
+        if sale_ended(product):
+            raise HTTPException(400, f"'{product.name}' não está mais à venda")
         if product.stock is not None and product.stock < item.quantity:
             raise HTTPException(400, f"Estoque insuficiente para '{product.name}' (disponível: {product.stock})")
         total += product.price * item.quantity

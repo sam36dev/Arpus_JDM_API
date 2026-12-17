@@ -33,3 +33,54 @@ def seed_initial_data(db: Session) -> None:
         for name, rarity_id in CARDS:
             db.add(Card(name=name, rarity_id=rarity_id))
         db.commit()
+
+
+BATMAN_PACK_FLAG = "pack-batman-2026-12"
+
+
+def seed_batman_pack(db: Session) -> None:
+    """Pack Batman: 1 carta da coleção BATMAN, R$ 14,99, à venda até 15/02/2027.
+    Quem compra um Batmóvel ganha um. Roda uma vez só: depois, vale o que o admin mudar."""
+    from datetime import datetime
+
+    from sqlalchemy import func, or_
+
+    from .models import Collection, PackConfig, Product, ProductPromo, SeedFlag
+
+    if db.get(SeedFlag, BATMAN_PACK_FLAG):
+        return
+    collection = db.query(Collection).filter(func.lower(func.trim(Collection.name)) == "batman").first()
+    if not collection:
+        return  # tenta de novo no próximo boot
+
+    # Mesma marca dos outros pacotes, para não criar um filtro novo na loja
+    other = db.query(Product).filter(Product.is_pack.is_(True), Product.brand.isnot(None)).order_by(Product.id).first()
+    pack = Product(
+        name="Pack Batman",
+        brand=other.brand if other else "ARPUS JDM Cards",
+        category="pacotes",
+        price=14.99,
+        description="1 carta aleatória da coleção BATMAN. Edição limitada: à venda até 15/02/2027.",
+        image=collection.image,
+        images=[collection.image] if collection.image else [],
+        is_pack=True,
+        badge="NOVO",
+        badge_color="gold",
+    )
+    db.add(pack)
+    db.flush()
+    db.add(PackConfig(product_id=pack.id, min_cards=1, max_cards=1, holo_guaranteed=False, ultra_possible=True))
+    # 15/02/2027 23:59 em Brasília
+    db.add(ProductPromo(product_id=pack.id, collection_id=collection.id, sale_ends_at=datetime(2027, 2, 16, 2, 59, 59)))
+
+    batmobiles = db.query(Product).filter(
+        Product.is_pack.isnot(True),
+        or_(func.lower(Product.name).like("%batmobile%"), func.lower(Product.name).like("%batm_vel%")),
+    )
+    for product in batmobiles:
+        promo = db.get(ProductPromo, product.id) or ProductPromo(product_id=product.id)
+        promo.gift_pack_id = pack.id
+        db.add(promo)
+
+    db.add(SeedFlag(name=BATMAN_PACK_FLAG))
+    db.commit()

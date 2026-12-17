@@ -81,6 +81,31 @@ class Product(Base):
     pack_config = relationship(
         "PackConfig", back_populates="product", uselist=False, cascade="all, delete-orphan"
     )
+    promo = relationship(
+        "ProductPromo", uselist=False, cascade="all, delete-orphan",
+        foreign_keys="ProductPromo.product_id",
+    )
+
+
+class ProductPromo(Base):
+    """Extras de um produto: pacote de uma coleção só, venda com data para acabar
+    e pacote de brinde para quem compra o produto."""
+    __tablename__ = "product_promos"
+
+    product_id = Column(Integer, ForeignKey("products.id"), primary_key=True)
+    collection_id = Column(Integer, ForeignKey("collections.id"), nullable=True)
+    sale_ends_at = Column(DateTime, nullable=True)  # UTC
+    gift_pack_id = Column(Integer, ForeignKey("products.id"), nullable=True)
+
+    collection = relationship("Collection")
+    gift_pack = relationship("Product", foreign_keys=[gift_pack_id])
+
+
+class SeedFlag(Base):
+    """Cargas automáticas que já rodaram uma vez e não devem repetir."""
+    __tablename__ = "seed_flags"
+
+    name = Column(String, primary_key=True)
 
 
 class PackConfig(Base):
@@ -190,6 +215,14 @@ class OrderDelivery(Base):
     method = Column(String, nullable=True)  # transportadora, "Frete grátis" ou "Retirar na loja"
     price = Column(Float, nullable=True)
     sent_at = Column(DateTime, nullable=True)
+
+
+class TestOrder(Base):
+    """Pedido marcado como teste pelo admin. Guarda o status de antes para desfazer."""
+    __tablename__ = "test_orders"
+
+    order_id = Column(Integer, ForeignKey("orders.id"), primary_key=True)
+    previous_status = Column(String, nullable=False)
 
 
 class OrderItem(Base):

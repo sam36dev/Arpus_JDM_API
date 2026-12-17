@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..auth import get_current_customer
 from ..database import SessionLocal, get_db
-from .orders import _finalize_order
+from ..pack_logic import sale_ended
+from .orders import _finalize_order, grant_gift_packs
 from .shipping import quote_shipping
 
 BR_OFFSET = timedelta(hours=-3)
@@ -177,6 +178,7 @@ def _release_paid_orders(db: Session, order_ids: list[int], description: str | N
         if not order or order.status != "aguardando_pagamento":
             continue
 
+        grant_gift_packs(db, order)
         has_pack = any(
             bool((db.get(models.Product, item.product_id) or models.Product()).is_pack)
             for item in order.items
@@ -387,6 +389,8 @@ def payment_checkout(
         product = db.get(models.Product, ci.product_id, with_for_update=True, populate_existing=True)
         if not product:
             raise HTTPException(404, f"Produto {ci.product_id} não encontrado")
+        if sale_ended(product):
+            raise HTTPException(400, f"'{product.name}' não está mais à venda")
         if product.stock is not None and product.stock < ci.quantity:
             raise HTTPException(400, f"Estoque insuficiente para '{product.name}' (disponível: {product.stock})")
         if product.stock is not None:
@@ -459,6 +463,7 @@ def payment_checkout(
         coupon_obj.is_active = False
         # Distribute attributed_value per-order so the sum equals the original cart value
         for o in all_orders:
+            grant_gift_packs(db, o)
             o.total = 0.0
             order_subtotal = sum(
                 (db.get(models.Product, item.product_id) or models.Product(price=0)).price * item.quantity

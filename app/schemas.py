@@ -40,6 +40,9 @@ class ProductBase(BaseModel):
     stock: Optional[int] = None
     bonus_card: BonusCard = BonusCard()
     pack_config: Optional[PackConfigSchema] = None
+    collection_id: Optional[int] = None   # pacote: só cartas desta coleção
+    sale_ends_at: Optional[datetime] = None  # vendido até
+    gift_pack_id: Optional[int] = None    # brinde: 1 pacote por unidade comprada
 
 
 class ProductCreate(ProductBase):
@@ -50,6 +53,9 @@ class ProductOut(ProductBase):
     model_config = ConfigDict(from_attributes=True)
     id: int
     created_at: datetime
+    collection_name: Optional[str] = None
+    gift_pack_name: Optional[str] = None
+    sale_ended: bool = False
 
 
 class RarityOut(BaseModel):

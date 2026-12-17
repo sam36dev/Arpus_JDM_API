@@ -1,13 +1,27 @@
 import random
+from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
 from . import models
 
 
-def draw_rarity(db: Session, allow_lendaria: bool = True, force_min_rarity: str | None = None) -> models.Rarity:
+def sale_ended(product: models.Product) -> bool:
+    ends = product.promo.sale_ends_at if product and product.promo else None
+    return bool(ends and datetime.now(timezone.utc).replace(tzinfo=None) >= ends)
+
+
+def draw_rarity(
+    db: Session,
+    allow_lendaria: bool = True,
+    force_min_rarity: str | None = None,
+    only: set[str] | None = None,
+) -> models.Rarity:
     """Sorteia uma raridade com base no peso (chance) de cada uma."""
     rarities = db.query(models.Rarity).all()
+    if only:
+        # Pacote de uma coleção: só raridades que ela tem
+        rarities = [r for r in rarities if r.id in only] or rarities
     if not allow_lendaria:
         rarities = [r for r in rarities if r.id != "lendaria"]
     if force_min_rarity:
@@ -15,17 +29,24 @@ def draw_rarity(db: Session, allow_lendaria: bool = True, force_min_rarity: str 
         min_idx = order.index(force_min_rarity)
         rarities = [r for r in rarities if order.index(r.id) >= min_idx]
 
+    if not rarities:
+        rarities = [r for r in db.query(models.Rarity).all() if not only or r.id in only]
     weights = [r.chance for r in rarities]
     return random.choices(rarities, weights=weights, k=1)[0]
 
 
-def draw_card(db: Session, rarity: models.Rarity, exclude_ids: set[int] | None = None) -> models.Card | None:
-    cards = (
-        db.query(models.Card)
-        .filter(models.Card.rarity_id == rarity.id)
-        .filter(models.Card.collections.any())
-        .all()
-    )
+def draw_card(
+    db: Session,
+    rarity: models.Rarity,
+    exclude_ids: set[int] | None = None,
+    collection_id: int | None = None,
+) -> models.Card | None:
+    query = db.query(models.Card).filter(models.Card.rarity_id == rarity.id)
+    if collection_id:
+        query = query.filter(models.Card.collections.any(models.Collection.id == collection_id))
+    else:
+        query = query.filter(models.Card.collections.any())
+    cards = query.all()
     if exclude_ids:
         cards = [c for c in cards if c.id not in exclude_ids]
     if not cards:
@@ -63,17 +84,28 @@ def open_pack(db: Session, product: models.Product) -> list[models.Card]:
     allow_lendaria = config.ultra_possible if config else True
     rara_guaranteed = config.holo_guaranteed if config else False
 
+    collection_id = product.promo.collection_id if product.promo else None
+    only = None
+    if collection_id:
+        only = {
+            r for (r,) in db.query(models.Card.rarity_id)
+            .filter(models.Card.collections.any(models.Collection.id == collection_id))
+            .distinct()
+        }
+        if not only:
+            collection_id = None  # coleção vazia: melhor sortear do geral do que não dar nada
+
     drawn: list[models.Card] = []
     drawn_ids: set[int] = set()
     for i in range(n):
         force_min = "rara" if (rara_guaranteed and i == n - 1 and not any(
             c.rarity_id in ("rara", "lendaria") for c in drawn
         )) else None
-        rarity = draw_rarity(db, allow_lendaria=allow_lendaria, force_min_rarity=force_min)
-        card = draw_card(db, rarity, exclude_ids=drawn_ids)
+        rarity = draw_rarity(db, allow_lendaria=allow_lendaria, force_min_rarity=force_min, only=only)
+        card = draw_card(db, rarity, exclude_ids=drawn_ids, collection_id=collection_id)
         if not card:
             # Se não sobrou carta única nessa raridade, sorteio sem restrição
-            card = draw_card(db, rarity)
+            card = draw_card(db, rarity, collection_id=collection_id)
         if card:
             drawn.append(card)
             drawn_ids.add(card.id)

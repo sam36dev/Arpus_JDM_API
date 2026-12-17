@@ -100,5 +100,9 @@ def delete_collection(
     collection = db.get(models.Collection, collection_id)
     if not collection:
         raise HTTPException(404, "Coleção não encontrada")
+    # Pacote que sorteava só desta coleção volta a sortear de todas
+    db.query(models.ProductPromo).filter(models.ProductPromo.collection_id == collection_id).update(
+        {"collection_id": None}, synchronize_session=False
+    )
     db.delete(collection)
     db.commit()

@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from .database import Base, SessionLocal, engine
 from .limiter import limiter
 from .routers import admin, cards, chamados, collections, contas, customers, orders, payments, products, purchases, rarities, shipping
-from .seed_data import seed_initial_data
+from .seed_data import seed_batman_pack, seed_initial_data
 
 
 @asynccontextmanager
@@ -19,12 +19,13 @@ async def lifespan(app):
     db = SessionLocal()
     try:
         seed_initial_data(db)
+        seed_batman_pack(db)
     finally:
         db.close()
     yield
 
 
-app = FastAPI(title="ARPUS JDM API", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="ARPUS JDM API", version="0.7.0", lifespan=lifespan)
 app.state.limiter = limiter
 
 @app.exception_handler(RateLimitExceeded)
