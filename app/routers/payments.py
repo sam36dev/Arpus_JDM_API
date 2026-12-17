@@ -133,7 +133,7 @@ class CheckoutItem(BaseModel):
 
 class CheckoutCreate(BaseModel):
     items: list[CheckoutItem]
-    billing_type: str  # PIX | BOLETO | CREDIT_CARD
+    billing_type: str  # PIX | CREDIT_CARD
     coupon: str | None = None
     shipping_service_id: int | None = None  # opção escolhida no carrinho
     shipping_price: float | None = None     # preço que o cliente viu
@@ -186,10 +186,9 @@ def payment_checkout(
         raise HTTPException(400, "Carrinho vazio")
 
     billing_type = payload.billing_type.upper()
-    if billing_type not in ("PIX", "BOLETO", "CREDIT_CARD"):
+    # Boleto desativado por enquanto
+    if billing_type not in ("PIX", "CREDIT_CARD"):
         raise HTTPException(400, "Tipo de pagamento inválido")
-
-    asaas_billing_type = "UNDEFINED" if billing_type == "CREDIT_CARD" else billing_type
 
     # Coupon lookup — DB first, fallback to legacy hardcoded dict
     discount_pct = 0.0
@@ -349,7 +348,7 @@ def payment_checkout(
                 f"{ASAAS_BASE}/payments",
                 json={
                     "customer": asaas_customer_id,
-                    "billingType": asaas_billing_type,
+                    "billingType": billing_type,
                     "value": total,
                     "dueDate": due_date,
                     "externalReference": external_ref,
