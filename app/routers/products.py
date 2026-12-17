@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
 from ..auth import get_current_admin
 from ..database import get_db
+from .payments import release_expired_charges
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -46,7 +47,12 @@ def _to_out(p: models.Product) -> dict:
 
 
 @router.get("", response_model=list[schemas.ProductOut])
-def list_products(category: str | None = None, db: Session = Depends(get_db)):
+def list_products(
+    background: BackgroundTasks,
+    category: str | None = None,
+    db: Session = Depends(get_db),
+):
+    background.add_task(release_expired_charges)
     query = db.query(models.Product)
     if category:
         query = query.filter(models.Product.category == category)

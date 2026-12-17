@@ -171,6 +171,17 @@ class Order(Base):
     items = relationship("OrderItem", back_populates="order")
 
 
+class PaymentCharge(Base):
+    """Cobrança aberta na Asaas e até quando ela segura o estoque."""
+    __tablename__ = "payment_charges"
+
+    id = Column(Integer, primary_key=True, index=True)
+    payment_id = Column(String, unique=True, nullable=False)
+    order_ids = Column(String, nullable=False)  # "12,13"
+    status = Column(String, default="aberta", index=True)  # aberta, paga, cancelada, revisar
+    expires_at = Column(DateTime, nullable=False)
+
+
 class OrderItem(Base):
     __tablename__ = "order_items"
 

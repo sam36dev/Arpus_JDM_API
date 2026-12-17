@@ -1,17 +1,18 @@
 import os
 import json
 import re
+import time
 from datetime import date, datetime, timedelta
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .. import models
 from ..auth import get_current_customer
-from ..database import get_db
+from ..database import SessionLocal, get_db
 from .orders import _finalize_order
 from .shipping import quote_shipping
 
@@ -126,6 +127,112 @@ def _fetch_asaas_payment(payment_id: str) -> dict | None:
     return r.json()
 
 
+HOLD_TIME = {"PIX": timedelta(minutes=30), "CREDIT_CARD": timedelta(hours=1)}
+RELEASE_INTERVAL = 60  # segundos entre varreduras
+_last_release = 0.0
+
+
+def _cancel_orders(db: Session, order_ids: list[int]) -> None:
+    """Cancela pedidos não pagos e devolve os itens ao estoque."""
+    for oid in sorted(order_ids):
+        order = db.get(models.Order, oid, with_for_update=True, populate_existing=True)
+        if not order or order.status != "aguardando_pagamento":
+            continue
+        for item in order.items:
+            product = db.get(models.Product, item.product_id, with_for_update=True, populate_existing=True)
+            if product and product.stock is not None:
+                product.stock += item.quantity
+            db.flush()
+        order.status = "cancelado"
+        db.flush()
+    db.commit()
+
+
+def _release_paid_orders(db: Session, order_ids: list[int], description: str | None) -> None:
+    for oid in order_ids:
+        order = db.get(models.Order, oid, with_for_update=True, populate_existing=True)
+        if not order or order.status != "aguardando_pagamento":
+            continue
+
+        has_pack = any(
+            bool((db.get(models.Product, item.product_id) or models.Product()).is_pack)
+            for item in order.items
+        )
+        if has_pack:
+            order.status = "pendente"
+            db.commit()
+        else:
+            try:
+                _finalize_order(db, order)
+                _create_shipping_chamado(db, order, description)
+            except Exception:
+                order.status = "pago"
+                db.commit()
+
+
+def _settle_charge(db: Session, charge_id: int) -> None:
+    """Resolve uma cobrança vencida: libera se foi paga; senão cancela na Asaas
+    e só então devolve o estoque. Na dúvida, não mexe e tenta na próxima."""
+    charge = (
+        db.query(models.PaymentCharge)
+        .filter(models.PaymentCharge.id == charge_id, models.PaymentCharge.status == "aberta")
+        .with_for_update(skip_locked=True)
+        .first()
+    )
+    if not charge:
+        return
+    order_ids = [int(x) for x in charge.order_ids.split(",")]
+    payment = _fetch_asaas_payment(charge.payment_id)
+    status = payment.get("status") if payment else None
+
+    if status in PAID_STATUSES:
+        charge.status = "paga"
+        _release_paid_orders(db, order_ids, payment.get("description"))
+        db.commit()
+        return
+    if payment and not payment.get("deleted"):
+        if status not in ("PENDING", "OVERDUE"):
+            # Cartão em análise continua segurando; o resto precisa de olho humano
+            if status not in ("AWAITING_RISK_ANALYSIS", "AUTHORIZED"):
+                charge.status = "revisar"
+                db.commit()
+            return
+        with httpx.Client(timeout=8) as http:
+            r = http.delete(f"{ASAAS_BASE}/payments/{charge.payment_id}", headers=_headers())
+        if not r.is_success:
+            return
+    charge.status = "cancelada"
+    _cancel_orders(db, order_ids)
+
+
+def release_expired_charges() -> None:
+    """Varre cobranças vencidas. O Render gratuito dorme e não tem agendador,
+    então isto roda de carona nas visitas à loja."""
+    global _last_release
+    now = time.monotonic()
+    if _last_release and now - _last_release < RELEASE_INTERVAL:
+        return
+    _last_release = now
+    db = SessionLocal()
+    try:
+        ids = [
+            row.id for row in db.query(models.PaymentCharge.id)
+            .filter(models.PaymentCharge.status == "aberta", models.PaymentCharge.expires_at < datetime.utcnow())
+            .order_by(models.PaymentCharge.expires_at)
+            .limit(20)
+        ]
+        db.rollback()
+        for charge_id in ids:
+            try:
+                _settle_charge(db, charge_id)
+            except Exception as e:
+                print(f"Falha ao resolver cobrança {charge_id}: {e}")
+            finally:
+                db.rollback()
+    finally:
+        db.close()
+
+
 class CheckoutItem(BaseModel):
     product_id: int
     quantity: int = Field(1, ge=1)
@@ -190,6 +297,8 @@ def payment_checkout(
     if billing_type not in ("PIX", "CREDIT_CARD"):
         raise HTTPException(400, "Tipo de pagamento inválido")
 
+    release_expired_charges()
+
     # Coupon lookup — DB first, fallback to legacy hardcoded dict
     discount_pct = 0.0
     free_shipping_coupon = False
@@ -237,14 +346,16 @@ def payment_checkout(
     other_items: list[tuple[models.Product, int]] = []
     subtotal = 0.0
 
-    for ci in payload.items:
-        product = db.get(models.Product, ci.product_id)
+    for ci in sorted(payload.items, key=lambda i: i.product_id):
+        # Trava o produto: dois clientes não levam a mesma última unidade
+        product = db.get(models.Product, ci.product_id, with_for_update=True, populate_existing=True)
         if not product:
             raise HTTPException(404, f"Produto {ci.product_id} não encontrado")
         if product.stock is not None and product.stock < ci.quantity:
             raise HTTPException(400, f"Estoque insuficiente para '{product.name}' (disponível: {product.stock})")
         if product.stock is not None:
             product.stock -= ci.quantity
+            db.flush()
         if product.is_pack:
             for _ in range(ci.quantity):
                 o = models.Order(
@@ -335,13 +446,14 @@ def payment_checkout(
 
     try:
         asaas_customer_id = _get_or_create_asaas_customer(customer)
-    except HTTPException:
-        for o in all_orders:
-            db.delete(o)
-        db.commit()
-        raise
+    except Exception as e:
+        _cancel_orders(db, order_ids)
+        if isinstance(e, HTTPException):
+            raise
+        raise HTTPException(502, "Não foi possível falar com o gateway de pagamento. Tente de novo")
 
     due_date = (date.today() + timedelta(days=3)).isoformat()
+    charge_id = None
     try:
         with httpx.Client(timeout=20) as http:
             r = http.post(
@@ -361,6 +473,14 @@ def payment_checkout(
 
             payment = r.json()
             payment_id = payment["id"]
+            charge = models.PaymentCharge(
+                payment_id=payment_id,
+                order_ids=external_ref,
+                expires_at=datetime.utcnow() + HOLD_TIME[billing_type],
+            )
+            db.add(charge)
+            db.commit()
+            charge_id = charge.id
 
             result: dict = {
                 "order_ids": order_ids,
@@ -375,30 +495,36 @@ def payment_checkout(
                     f"{ASAAS_BASE}/payments/{payment_id}/pixQrCode",
                     headers=_headers(),
                 )
-                if pix_r.is_success:
-                    pix = pix_r.json()
-                    result["pix_qr_code"] = pix.get("encodedImage")
-                    result["pix_copy_paste"] = pix.get("payload")
-                    result["pix_expiration"] = pix.get("expirationDate")
-
-            elif billing_type == "BOLETO":
-                result["boleto_url"] = payment.get("bankSlipUrl")
-                result["boleto_barcode"] = payment.get("identificationField")
+                if not pix_r.is_success:
+                    raise HTTPException(502, "Não foi possível gerar o QR Code do Pix. Tente de novo")
+                pix = pix_r.json()
+                result["pix_qr_code"] = pix.get("encodedImage")
+                result["pix_copy_paste"] = pix.get("payload")
+                result["pix_expiration"] = pix.get("expirationDate")
 
             return result
 
-    except HTTPException:
-        raise
     except Exception as e:
-        for o in all_orders:
-            db.delete(o)
-        db.commit()
-        raise HTTPException(502, f"Erro ao processar pagamento: {str(e)}")
+        db.rollback()
+        if charge_id is None:
+            _cancel_orders(db, order_ids)
+        else:
+            # A cobrança já existe: cancela lá antes de devolver o estoque
+            db.get(models.PaymentCharge, charge_id).expires_at = datetime.utcnow()
+            db.commit()
+            try:
+                _settle_charge(db, charge_id)
+            except Exception:
+                db.rollback()  # a próxima varredura resolve
+        if isinstance(e, HTTPException):
+            raise
+        raise HTTPException(502, "Erro ao processar pagamento. Tente de novo")
 
 
 @router.get("/order/{order_id}/status")
 def order_payment_status(
     order_id: int,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     customer: models.Customer = Depends(get_current_customer),
 ):
@@ -407,6 +533,7 @@ def order_payment_status(
         raise HTTPException(404, "Pedido não encontrado")
     if order.customer_id != customer.id:
         raise HTTPException(403, "Acesso negado")
+    background.add_task(release_expired_charges)
     return {"order_id": order_id, "status": order.status}
 
 
@@ -439,24 +566,11 @@ def asaas_webhook(body: Any = Body(default=None), db: Session = Depends(get_db))
     except ValueError:
         return {"ok": True}
 
-    for oid in order_ids:
-        order = db.get(models.Order, oid, with_for_update=True)
-        if not order or order.status != "aguardando_pagamento":
-            continue
-
-        has_pack = any(
-            bool((db.get(models.Product, item.product_id) or models.Product()).is_pack)
-            for item in order.items
-        )
-        if has_pack:
-            order.status = "pendente"
-            db.commit()
-        else:
-            try:
-                _finalize_order(db, order)
-                _create_shipping_chamado(db, order, payment.get("description"))
-            except Exception:
-                order.status = "pago"
-                db.commit()
+    _release_paid_orders(db, order_ids, payment.get("description"))
+    db.query(models.PaymentCharge).filter(
+        models.PaymentCharge.payment_id == payment_id,
+        models.PaymentCharge.status == "aberta",
+    ).update({"status": "paga"})
+    db.commit()
 
     return {"ok": True}
