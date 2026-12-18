@@ -278,7 +278,7 @@ class CheckoutCreate(BaseModel):
     expected_subtotal: float | None = None   # soma dos produtos que o cliente viu
 
 
-MIN_ORDER = 10.0  # pedido mínimo em produtos
+MIN_ORDER = 8.0  # pedido mínimo em produtos
 
 
 def _confirm_shipping(customer: models.Customer, quantity: int, payload: CheckoutCreate) -> tuple[float, str]:
