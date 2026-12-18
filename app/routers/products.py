@@ -1,6 +1,13 @@
+import base64
+import binascii
+import hashlib
+import io
+import re
+from collections import OrderedDict
 from datetime import timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session, selectinload
 
 from .. import models, schemas
@@ -12,8 +19,79 @@ from .payments import release_expired_charges
 router = APIRouter(prefix="/products", tags=["products"])
 
 
+# ── Fotos ────────────────────────────────────────────────────────────────────
+# As fotos ficam no banco como data URL (base64). Mandar todas na lista de
+# produtos deixava a loja com dezenas de MB para baixar; agora a lista leva só
+# o endereço de cada foto, e o navegador baixa (e guarda) uma por uma.
+
+CARD_WIDTH = 600    # foto do card na lista
+PAGE_WIDTH = 1200   # fotos da página do produto
+IMG_REF = re.compile(r"/products/(\d+)/images/(\d+)\?v=([0-9a-f]+)")
+CACHE_BUDGET = 64 * 1024 * 1024
+_img_cache: OrderedDict = OrderedDict()
+_img_cache_size = 0
+LONG_CACHE = {"Cache-Control": "public, max-age=31536000, immutable"}
+
+
+def _photos(p) -> list[str]:
+    return [x for x in (p.images or []) if x] or ([p.image] if p.image else [])
+
+
+def _version(data: str) -> str:
+    return hashlib.md5(data.encode()).hexdigest()[:12]
+
+
+def _photo_url(product_id: int, idx: int, data: str, width: int) -> str:
+    if not data.startswith("data:"):
+        return data  # link externo: fica como está
+    return f"/products/{product_id}/images/{idx}?v={_version(data)}&w={width}"
+
+
+def _resolve_photo(db: Session, ref: str | None) -> str | None:
+    """Endereço de foto nossa (vindo do formulário do admin) volta a ser a foto
+    guardada. Endereço velho, de uma foto que já mudou, é descartado."""
+    if not ref:
+        return ref
+    m = IMG_REF.search(ref)
+    if not m or ref.startswith("data:"):
+        return ref
+    owner = db.get(models.Product, int(m.group(1)))
+    photos = _photos(owner) if owner else []
+    idx = int(m.group(2))
+    if idx < len(photos) and _version(photos[idx]) == m.group(3):
+        return photos[idx]
+    return None
+
+
+def _shrink(raw: bytes, mime: str, width: int) -> tuple[bytes, str]:
+    try:
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(raw))
+        if img.width <= width and len(raw) < 300_000:
+            return raw, mime
+        img.thumbnail((width, width * 4))
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA" if "transparency" in img.info else "RGB")
+        out = io.BytesIO()
+        img.save(out, "WEBP", quality=82, method=4)
+        return out.getvalue(), "image/webp"
+    except Exception:
+        return raw, mime
+
+
+def _cache_put(key, value) -> None:
+    global _img_cache_size
+    _img_cache[key] = value
+    _img_cache_size += len(value[0])
+    while _img_cache_size > CACHE_BUDGET and len(_img_cache) > 1:
+        _, old = _img_cache.popitem(last=False)
+        _img_cache_size -= len(old[0])
+
+
 def _to_out(p: models.Product) -> dict:
     promo = p.promo
+    photos = _photos(p)
     return {
         "collection_id": promo.collection_id if promo else None,
         "collection_name": promo.collection.name if promo and promo.collection else None,
@@ -33,8 +111,8 @@ def _to_out(p: models.Product) -> dict:
         "reviews": p.reviews,
         "description": p.description,
         "specs": p.specs or [],
-        "image": p.image,
-        "images": p.images or [],
+        "image": _photo_url(p.id, 0, photos[0], CARD_WIDTH) if photos else None,
+        "images": [_photo_url(p.id, i, d, PAGE_WIDTH) for i, d in enumerate(photos)],
         "miniature_type": p.miniature_type,
         "is_pack": p.is_pack,
         "stock": p.stock,
@@ -71,6 +149,43 @@ def list_products(
     if category:
         query = query.filter(models.Product.category == category)
     return [_to_out(p) for p in query.all()]
+
+
+@router.get("/{product_id}/images/{idx}")
+def product_image(
+    product_id: int,
+    idx: int,
+    v: str = "",
+    w: int | None = Query(None, ge=50, le=2000),
+    db: Session = Depends(get_db),
+):
+    key = (product_id, idx, v, w)
+    hit = _img_cache.get(key)
+    if hit:
+        _img_cache.move_to_end(key)
+        return Response(hit[0], media_type=hit[1], headers=LONG_CACHE)
+
+    p = db.get(models.Product, product_id)
+    photos = _photos(p) if p else []
+    if idx < 0 or idx >= len(photos):
+        raise HTTPException(404, "Foto não encontrada")
+    data = photos[idx]
+    if not data.startswith("data:"):
+        return RedirectResponse(data)
+    if v != _version(data):
+        # Foto trocada depois que a página carregou: manda para a atual
+        return RedirectResponse(_photo_url(product_id, idx, data, w or PAGE_WIDTH))
+
+    head, _, b64 = data.partition(",")
+    mime = head[5:].split(";")[0] or "image/jpeg"
+    try:
+        raw = base64.b64decode(b64) if ";base64" in head else b64.encode()
+    except (binascii.Error, ValueError):
+        raise HTTPException(404, "Foto inválida")
+    if w:
+        raw, mime = _shrink(raw, mime, w)
+    _cache_put(key, (raw, mime))
+    return Response(raw, media_type=mime, headers=LONG_CACHE)
 
 
 @router.get("/{product_id}", response_model=schemas.ProductOut)
@@ -115,7 +230,8 @@ def create_product(
     _admin: models.AdminUser = Depends(get_current_admin),
 ):
     data = payload.model_dump(exclude={"bonus_card", "pack_config", "specs"} | PROMO_FIELDS)
-    data["image"] = data["images"][0] if data.get("images") else data.get("image")
+    data["images"] = [x for x in (_resolve_photo(db, i) for i in data.get("images") or []) if x]
+    data["image"] = data["images"][0] if data["images"] else _resolve_photo(db, data.get("image"))
     product = models.Product(
         **data,
         specs=[s.model_dump() for s in payload.specs],
@@ -146,7 +262,8 @@ def update_product(
         raise HTTPException(404, "Produto não encontrado")
 
     data = payload.model_dump(exclude={"bonus_card", "pack_config", "specs"} | PROMO_FIELDS)
-    data["image"] = data["images"][0] if data.get("images") else data.get("image")
+    data["images"] = [x for x in (_resolve_photo(db, i) for i in data.get("images") or []) if x]
+    data["image"] = data["images"][0] if data["images"] else _resolve_photo(db, data.get("image"))
     for key, value in data.items():
         setattr(product, key, value)
     product.specs = [s.model_dump() for s in payload.specs]
