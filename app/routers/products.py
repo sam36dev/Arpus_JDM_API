@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, selectinload
 from .. import models, schemas
 from ..auth import get_current_admin
 from ..database import get_db
-from ..pack_logic import sale_ended
+from ..pack_logic import sale_ended, unit_prices
 from .payments import release_expired_charges
 
 router = APIRouter(prefix="/products", tags=["products"])
@@ -89,10 +89,20 @@ def _cache_put(key, value) -> None:
         _img_cache_size -= len(old[0])
 
 
-def _to_out(p: models.Product) -> dict:
+def _to_out(p: models.Product, ladders: dict | None = None) -> dict:
     promo = p.promo
     photos = _photos(p)
+    ladder = (ladders or {}).get(p.id)
+    next_price = None
+    if ladder and p.stock is not None:
+        sold = max(0, ladder.total - p.stock)
+        next_price = min(round(ladder.start_price + ladder.step * sold, 2), p.price)
     return {
+        "ladder": (
+            {"start_price": ladder.start_price, "step": ladder.step, "total": ladder.total}
+            if ladder else None
+        ),
+        "next_price": next_price,
         "collection_id": promo.collection_id if promo else None,
         "collection_name": promo.collection.name if promo and promo.collection else None,
         "sale_ends_at": promo.sale_ends_at if promo else None,
@@ -148,7 +158,8 @@ def list_products(
     )
     if category:
         query = query.filter(models.Product.category == category)
-    return [_to_out(p) for p in query.all()]
+    ladders = {x.product_id: x for x in db.query(models.PriceLadder)}
+    return [_to_out(p, ladders) for p in query.all()]
 
 
 @router.get("/{product_id}/images/{idx}")
@@ -193,7 +204,7 @@ def get_product(product_id: int, db: Session = Depends(get_db)):
     p = db.get(models.Product, product_id)
     if not p:
         raise HTTPException(404, "Produto não encontrado")
-    return _to_out(p)
+    return _to_out(p, {p.id: db.get(models.PriceLadder, p.id)})
 
 
 PROMO_FIELDS = {"collection_id", "sale_ends_at", "gift_pack_id"}
@@ -247,7 +258,7 @@ def create_product(
 
     db.commit()
     db.refresh(product)
-    return _to_out(product)
+    return _to_out(product, {product.id: db.get(models.PriceLadder, product.id)})
 
 
 @router.put("/{product_id}", response_model=schemas.ProductOut)
@@ -284,7 +295,7 @@ def update_product(
 
     db.commit()
     db.refresh(product)
-    return _to_out(product)
+    return _to_out(product, {product.id: db.get(models.PriceLadder, product.id)})
 
 
 @router.delete("/{product_id}")
@@ -296,6 +307,9 @@ def delete_product(
     product = db.get(models.Product, product_id)
     if not product:
         raise HTTPException(404, "Produto não encontrado")
+    ladder = db.get(models.PriceLadder, product_id)
+    if ladder:
+        db.delete(ladder)
     # Quem dava este pacote de brinde para de dar
     db.query(models.ProductPromo).filter(models.ProductPromo.gift_pack_id == product_id).update(
         {"gift_pack_id": None}, synchronize_session=False

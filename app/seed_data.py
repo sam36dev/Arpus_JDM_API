@@ -84,3 +84,23 @@ def seed_batman_pack(db: Session) -> None:
 
     db.add(SeedFlag(name=BATMAN_PACK_FLAG))
     db.commit()
+
+
+BATMAN_LADDER_FLAG = "pack-batman-lote-30"
+
+
+def seed_batman_ladder(db: Session) -> None:
+    """Lote de 30 Pack Batman: o 1º sai por R$ 0,99 e cada um seguinte custa
+    R$ 1,00 a mais, até R$ 14,99. Roda uma vez só."""
+    from .models import PriceLadder, Product, SeedFlag
+
+    if db.get(SeedFlag, BATMAN_LADDER_FLAG):
+        return
+    pack = db.query(Product).filter(Product.name == "Pack Batman", Product.is_pack.is_(True)).order_by(Product.id).first()
+    if not pack:
+        return  # tenta de novo no próximo boot
+    if pack.stock is None:
+        pack.stock = 30
+    db.merge(PriceLadder(product_id=pack.id, start_price=0.99, step=1.0, total=30))
+    db.add(SeedFlag(name=BATMAN_LADDER_FLAG))
+    db.commit()

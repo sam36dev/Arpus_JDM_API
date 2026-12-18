@@ -11,6 +11,18 @@ def sale_ended(product: models.Product) -> bool:
     return bool(ends and datetime.now(timezone.utc).replace(tzinfo=None) >= ends)
 
 
+def unit_prices(db: Session, product: models.Product, qty: int) -> list[float]:
+    """Preço de cada uma das próximas `qty` unidades, olhando o estoque atual."""
+    ladder = db.get(models.PriceLadder, product.id) if product.id else None
+    if not ladder or product.stock is None:
+        return [product.price] * qty
+    sold = max(0, ladder.total - product.stock)
+    return [
+        min(round(ladder.start_price + ladder.step * (sold + i), 2), product.price)
+        for i in range(qty)
+    ]
+
+
 def draw_rarity(
     db: Session,
     allow_lendaria: bool = True,

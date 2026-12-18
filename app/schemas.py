@@ -56,6 +56,8 @@ class ProductOut(ProductBase):
     collection_name: Optional[str] = None
     gift_pack_name: Optional[str] = None
     sale_ended: bool = False
+    ladder: Optional[dict] = None       # {start_price, step, total}
+    next_price: Optional[float] = None  # preço da próxima unidade
 
 
 class RarityOut(BaseModel):

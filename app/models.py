@@ -101,6 +101,18 @@ class ProductPromo(Base):
     gift_pack = relationship("Product", foreign_keys=[gift_pack_id])
 
 
+class PriceLadder(Base):
+    """Lote numerado com preço que sobe a cada unidade vendida.
+    A unidade n (contando do 0) custa start_price + step * n, até o preço do produto.
+    Quantas já foram vendidas sai de total - estoque."""
+    __tablename__ = "price_ladders"
+
+    product_id = Column(Integer, ForeignKey("products.id"), primary_key=True)
+    start_price = Column(Float, nullable=False)
+    step = Column(Float, nullable=False)
+    total = Column(Integer, nullable=False)
+
+
 class SeedFlag(Base):
     """Cargas automáticas que já rodaram uma vez e não devem repetir."""
     __tablename__ = "seed_flags"

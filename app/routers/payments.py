@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..auth import get_current_customer
 from ..database import SessionLocal, get_db
-from ..pack_logic import sale_ended
+from ..pack_logic import sale_ended, unit_prices
 from .orders import _finalize_order, grant_gift_packs
 from .shipping import quote_shipping
 
@@ -275,6 +275,10 @@ class CheckoutCreate(BaseModel):
     pickup: bool = False                    # retirar na loja, sem frete
     installments: int = Field(1, ge=1, le=MAX_INSTALLMENTS)
     installments_total: float | None = None  # total parcelado que o cliente viu
+    expected_subtotal: float | None = None   # soma dos produtos que o cliente viu
+
+
+MIN_ORDER = 10.0  # pedido mínimo em produtos
 
 
 def _confirm_shipping(customer: models.Customer, quantity: int, payload: CheckoutCreate) -> tuple[float, str]:
@@ -393,25 +397,35 @@ def payment_checkout(
             raise HTTPException(400, f"'{product.name}' não está mais à venda")
         if product.stock is not None and product.stock < ci.quantity:
             raise HTTPException(400, f"Estoque insuficiente para '{product.name}' (disponível: {product.stock})")
+        # Lote com preço que sobe: calcula antes de baixar o estoque
+        prices = unit_prices(db, product, ci.quantity) if product.is_pack else None
         if product.stock is not None:
             product.stock -= ci.quantity
             db.flush()
         if product.is_pack:
-            for _ in range(ci.quantity):
+            for price in prices:
                 o = models.Order(
                     status="aguardando_pagamento",
-                    total=product.price,
+                    total=price,
                     customer_id=customer.id,
                     customer_email=customer.email,
                 )
-                o.items = [models.OrderItem(product_id=product.id, quantity=1, unit_price=product.price)]
+                o.items = [models.OrderItem(product_id=product.id, quantity=1, unit_price=price)]
                 db.add(o)
                 db.flush()
                 pack_orders.append(o)
-            subtotal += product.price * ci.quantity
+            subtotal += sum(prices)
         else:
             other_items.append((product, ci.quantity))
             subtotal += product.price * ci.quantity
+
+    subtotal = round(subtotal, 2)
+    if subtotal < MIN_ORDER:
+        db.rollback()
+        raise HTTPException(400, f"O pedido mínimo é de R$ {MIN_ORDER:.2f} em produtos".replace(".", ","))
+    if payload.expected_subtotal is not None and abs(payload.expected_subtotal - subtotal) > 0.01:
+        db.rollback()
+        raise HTTPException(409, "O preço mudou enquanto você finalizava (alguém comprou antes). Volte ao carrinho para ver o valor atualizado")
 
     other_order: models.Order | None = None
     if other_items:
@@ -465,10 +479,7 @@ def payment_checkout(
         for o in all_orders:
             grant_gift_packs(db, o)
             o.total = 0.0
-            order_subtotal = sum(
-                (db.get(models.Product, item.product_id) or models.Product(price=0)).price * item.quantity
-                for item in o.items
-            )
+            order_subtotal = sum(item.unit_price * item.quantity for item in o.items)
             has_pack = any(
                 bool((db.get(models.Product, item.product_id) or models.Product()).is_pack)
                 for item in o.items
