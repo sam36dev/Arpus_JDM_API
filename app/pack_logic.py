@@ -46,6 +46,11 @@ def draw_card(
         query = query.filter(models.Card.collections.any(models.Collection.id == collection_id))
     else:
         query = query.filter(models.Card.collections.any())
+        # Coleção com pack exclusivo (ex.: BATMAN) só sai no pack dela
+        exclusive = db.query(models.ProductPromo.collection_id).filter(
+            models.ProductPromo.collection_id.isnot(None)
+        )
+        query = query.filter(~models.Card.collections.any(models.Collection.id.in_(exclusive)))
     cards = query.all()
     if exclude_ids:
         cards = [c for c in cards if c.id not in exclude_ids]
