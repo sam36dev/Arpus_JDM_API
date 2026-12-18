@@ -80,6 +80,37 @@ def _close(db: Session, col: models.Collection, customer_id: int) -> None:
     ))
 
 
+def draw_open_card(db: Session, avoid: set[int] | None = None) -> models.Card | None:
+    """Carta aleatória das coleções comuns (nunca de coleção exclusiva),
+    respeitando a chance de cada raridade. Prefere uma que não esteja em `avoid`."""
+    import random
+
+    exclusive = exclusive_ids(db)
+    query = db.query(models.Card).filter(models.Card.collections.any())
+    if exclusive:
+        query = query.filter(~models.Card.collections.any(models.Collection.id.in_(exclusive)))
+    pool = query.all()
+    if not pool:
+        return None
+    rarities = [r for r in db.query(models.Rarity).all() if any(c.rarity_id == r.id for c in pool)]
+    rarity = random.choices(rarities, weights=[r.chance for r in rarities], k=1)[0]
+    same = [c for c in pool if c.rarity_id == rarity.id]
+    fresh = [c for c in same if c.id not in (avoid or set())]
+    return random.choice(fresh or same)
+
+
+def my_pulls(db: Session, customer_id: int, card_id: int) -> list[models.CardPull]:
+    return (
+        db.query(models.CardPull)
+        .join(models.OrderItem, models.CardPull.order_item_id == models.OrderItem.id)
+        .join(models.Order, models.OrderItem.order_id == models.Order.id)
+        .filter(models.Order.customer_id == customer_id, models.CardPull.card_id == card_id)
+        .order_by(models.CardPull.id)
+        .with_for_update()
+        .all()
+    )
+
+
 def gift_blocked(db: Session, gift: models.Product) -> bool:
     """Pack de coleção já completada não sai mais de brinde."""
     promo = gift.promo

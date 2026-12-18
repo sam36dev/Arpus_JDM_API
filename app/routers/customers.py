@@ -13,7 +13,7 @@ from .. import models, schemas
 from ..auth import create_access_token, get_current_customer, hash_password, verify_password, CUSTOMER_TOKEN_EXPIRE_MINUTES
 from ..database import get_db
 from ..limiter import limiter
-from ..collection_race import check_winners, exclusive_ids, winner_of
+from ..collection_race import check_winners, draw_open_card, exclusive_ids, my_pulls, owned_card_ids, winner_of
 
 class GoogleAuthIn(BaseModel):
     credential: str
@@ -177,6 +177,69 @@ def trade_card(
     db.commit()
 
     return {"order_id": order.id, "pack_name": pack.name}
+
+
+def _swap_out(card: models.Card) -> dict:
+    return {
+        "card_id": card.id, "card_name": card.name, "card_image": card.image,
+        "rarity_id": card.rarity_id, "rarity_label": card.rarity.label, "rarity_color": card.rarity.color,
+    }
+
+
+@router.post("/me/swap-duplicates", response_model=schemas.SwapOut)
+def swap_duplicates(
+    payload: schemas.TradeCardIn,
+    db: Session = Depends(get_db),
+    customer: models.Customer = Depends(get_current_customer),
+):
+    """3 ou mais cópias: troca 2 por 1 carta nova (de preferência uma que não tem)."""
+    pulls = my_pulls(db, customer.id, payload.card_id)
+    if len(pulls) < 3:
+        raise HTTPException(400, "Você precisa de 3 cópias desta carta para trocar 2")
+    card = draw_open_card(db, avoid=owned_card_ids(db, customer.id))
+    if not card:
+        raise HTTPException(404, "Nenhuma carta disponível para troca")
+    keep, drop = pulls[-1], pulls[-2]
+    keep.card_id = card.id  # a carta nova fica no lugar de uma das cópias
+    db.delete(drop)
+    db.commit()
+    return _swap_out(card)
+
+
+@router.post("/me/swap-closed", response_model=schemas.SwapOut)
+def swap_closed_collection_card(
+    payload: schemas.TradeCardIn,
+    db: Session = Depends(get_db),
+    customer: models.Customer = Depends(get_current_customer),
+):
+    """Coleção exclusiva já completada por outra pessoa: cada carta dela
+    vira 1 carta aleatória das coleções comuns."""
+    card = db.get(models.Card, payload.card_id)
+    closed = [
+        col for col in (card.collections if card else [])
+        if col.id in exclusive_ids(db) and winner_of(db, col.id)
+    ]
+    if not closed:
+        raise HTTPException(400, "Esta carta só pode ser trocada depois que alguém completar a coleção dela")
+    if any(winner_of(db, col.id).customer_id == customer.id for col in closed):
+        raise HTTPException(400, "Você completou esta coleção: as cartas dela ficam com você")
+    pulls = my_pulls(db, customer.id, payload.card_id)
+    if not pulls:
+        raise HTTPException(400, "Você não tem esta carta")
+    new = draw_open_card(db, avoid=owned_card_ids(db, customer.id))
+    if not new:
+        raise HTTPException(404, "Nenhuma carta disponível para troca")
+    pulls[-1].card_id = new.id
+    db.commit()
+    return _swap_out(new)
+
+
+@router.get("/me/collections/won")
+def my_won_collections(
+    db: Session = Depends(get_db),
+    customer: models.Customer = Depends(get_current_customer),
+):
+    return [w.collection_id for w in db.query(models.CollectionWinner).filter_by(customer_id=customer.id)]
 
 
 @router.post("/me/complete-profile")

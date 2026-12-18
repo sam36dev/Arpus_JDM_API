@@ -294,5 +294,14 @@ class TradeCardOut(BaseModel):
     order_id: int
     pack_name: str
 
+class SwapOut(BaseModel):
+    card_id: int
+    card_name: str
+    card_image: Optional[str] = None
+    rarity_id: str
+    rarity_label: str
+    rarity_color: str
+
+
 class ClaimIn(BaseModel):
     address: str
