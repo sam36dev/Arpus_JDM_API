@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from .. import models, schemas
 from ..auth import get_current_admin, get_current_customer
 from ..database import get_db
+from ..collection_race import check_winners, gift_blocked
 from ..pack_logic import open_bonus_card, open_pack, sale_ended
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -18,6 +19,7 @@ def _finalize_order(db: Session, order: models.Order) -> list[dict]:
     order.status = "pago"
 
     pulls_result = []
+    drawn_ids: set[int] = set()
     for item in order.items:
         product = db.get(models.Product, item.product_id)
         if not product:
@@ -27,6 +29,7 @@ def _finalize_order(db: Session, order: models.Order) -> list[dict]:
             for card in cards:
                 pull = models.CardPull(order_item_id=item.id, unit_index=unit_index, card_id=card.id)
                 db.add(pull)
+                drawn_ids.add(card.id)
                 pulls_result.append(
                     {
                         "order_item_id": item.id,
@@ -39,6 +42,7 @@ def _finalize_order(db: Session, order: models.Order) -> list[dict]:
                     }
                 )
 
+    check_winners(db, order.customer_id, drawn_ids)
     db.commit()
     return pulls_result
 
@@ -53,7 +57,7 @@ def grant_gift_packs(db: Session, order: models.Order) -> int:
         product = db.get(models.Product, item.product_id)
         promo = product.promo if product else None
         gift = promo.gift_pack if promo else None
-        if not gift or not gift.is_pack:
+        if not gift or not gift.is_pack or gift_blocked(db, gift):
             continue
         for _ in range(item.quantity):
             g = models.Order(

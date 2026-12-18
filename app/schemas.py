@@ -107,6 +107,8 @@ class CollectionListOut(BaseModel):
     reward_image: Optional[str] = None
     created_at: datetime
     card_count: int = 0
+    exclusive: bool = False             # só uma pessoa pode completar
+    winner_name: Optional[str] = None   # primeiro nome de quem completou
 
 class CollectionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -117,6 +119,8 @@ class CollectionOut(BaseModel):
     reward_image: Optional[str] = None
     created_at: datetime
     cards: list[CardOut] = []
+    exclusive: bool = False
+    winner_name: Optional[str] = None
 
 
 class ContaCreate(BaseModel):

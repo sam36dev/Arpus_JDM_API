@@ -13,6 +13,7 @@ from .. import models, schemas
 from ..auth import create_access_token, get_current_customer, hash_password, verify_password, CUSTOMER_TOKEN_EXPIRE_MINUTES
 from ..database import get_db
 from ..limiter import limiter
+from ..collection_race import check_winners, exclusive_ids, winner_of
 
 class GoogleAuthIn(BaseModel):
     credential: str
@@ -273,6 +274,13 @@ def claim_collection(
     collection_card_ids = {c.id for c in collection.cards}
     if not collection_card_ids.issubset(my_card_ids):
         raise HTTPException(400, "Você ainda não completou esta coleção")
+    if collection_id in exclusive_ids(db):
+        # Só uma pessoa completa esta coleção
+        check_winners(db, customer.id, collection_card_ids)
+        winner = winner_of(db, collection_id)
+        if not winner or winner.customer_id != customer.id:
+            db.rollback()
+            raise HTTPException(400, "Esta coleção já foi completada por outra pessoa. Só a primeira leva o prêmio")
 
     db.add(models.CollectionClaim(
         customer_id=customer.id,

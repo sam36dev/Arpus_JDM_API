@@ -113,6 +113,18 @@ class PriceLadder(Base):
     total = Column(Integer, nullable=False)
 
 
+class CollectionWinner(Base):
+    """Coleção com pack exclusivo: só uma pessoa completa. Quem completar
+    primeiro fica aqui, e a coleção fecha."""
+    __tablename__ = "collection_winners"
+
+    collection_id = Column(Integer, ForeignKey("collections.id"), primary_key=True)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
+    completed_at = Column(DateTime, default=datetime.utcnow)
+
+    customer = relationship("Customer")
+
+
 class SeedFlag(Base):
     """Cargas automáticas que já rodaram uma vez e não devem repetir."""
     __tablename__ = "seed_flags"
