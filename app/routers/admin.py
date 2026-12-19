@@ -348,6 +348,7 @@ def customers_list(
     _admin: models.AdminUser = Depends(get_current_admin),
 ):
     customers = db.query(models.Customer).order_by(models.Customer.created_at.desc()).all()
+    favs = {f.customer_id: f for f in db.query(models.CustomerFavorites).all()}
     return [
         {
             "id": c.id,
@@ -358,6 +359,8 @@ def customers_list(
             "address_city": c.address_city,
             "address_state": c.address_state,
             "created_at": c.created_at.isoformat() if c.created_at else None,
+            "favorite_cars": list(favs[c.id].cars or []) if c.id in favs else [],
+            "favorite_style": favs[c.id].style if c.id in favs else None,
         }
         for c in customers
     ]

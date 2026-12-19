@@ -234,6 +234,51 @@ def swap_closed_collection_card(
     return _swap_out(new)
 
 
+FAVORITE_STYLES = {"jdm", "porsche", "ferrari", "outros"}
+
+
+class FavoritesIn(BaseModel):
+    cars: list[str] = []
+    style: str | None = None
+
+
+def _favorites_out(fav: models.CustomerFavorites | None) -> dict:
+    return {"cars": list(fav.cars or []) if fav else [], "style": fav.style if fav else None}
+
+
+@router.get("/me/favorites")
+def my_favorites(
+    customer: models.Customer = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+):
+    return _favorites_out(db.get(models.CustomerFavorites, customer.id))
+
+
+@router.put("/me/favorites")
+def save_favorites(
+    payload: FavoritesIn,
+    customer: models.Customer = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+):
+    """Opcional: até 5 carros favoritos e 1 voto (JDM-Temático, Porsche, Ferrari ou Outros)."""
+    cars = [c.strip()[:60] for c in payload.cars if c and c.strip()][:5]
+    style = (payload.style or "").strip().lower() or None
+    if style and style not in FAVORITE_STYLES:
+        raise HTTPException(400, "Escolha JDM-Temático, Porsche, Ferrari ou Outros")
+    fav = db.get(models.CustomerFavorites, customer.id)
+    if not cars and not style:
+        if fav:
+            db.delete(fav)
+            db.commit()
+        return _favorites_out(None)
+    fav = fav or models.CustomerFavorites(customer_id=customer.id)
+    fav.cars = cars
+    fav.style = style
+    db.add(fav)
+    db.commit()
+    return _favorites_out(fav)
+
+
 @router.get("/me/collections/won")
 def my_won_collections(
     db: Session = Depends(get_db),

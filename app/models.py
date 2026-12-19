@@ -241,6 +241,15 @@ class OrderDelivery(Base):
     sent_at = Column(DateTime, nullable=True)
 
 
+class CustomerFavorites(Base):
+    """Parte opcional do cadastro: até 5 carros favoritos e o voto no estilo preferido."""
+    __tablename__ = "customer_favorites"
+
+    customer_id = Column(Integer, ForeignKey("customers.id"), primary_key=True)
+    cars = Column(JSON, nullable=False, default=list)
+    style = Column(String, nullable=True)  # jdm | porsche | ferrari | outros
+
+
 class OrderBonus(Base):
     """Cartas de brinde de uma compra: 1 a cada R$ 39,99 em produtos, somando tudo
     (pacotes também). Fica no pedido da compra que recebe as cartas."""
