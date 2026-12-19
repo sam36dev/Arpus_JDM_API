@@ -27,7 +27,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="ARPUS JDM API", version="0.11.2", lifespan=lifespan)
+app = FastAPI(title="ARPUS JDM API", version="0.11.3", lifespan=lifespan)
 app.state.limiter = limiter
 
 @app.exception_handler(RateLimitExceeded)

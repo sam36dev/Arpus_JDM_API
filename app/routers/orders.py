@@ -5,7 +5,7 @@ from .. import models, schemas
 from ..auth import get_current_admin, get_current_customer
 from ..database import get_db
 from ..collection_race import check_winners, gift_blocked
-from ..pack_logic import open_bonus_card, open_pack, sale_ended
+from ..pack_logic import bonus_card_count, is_bonus_item, open_bonus_cards, open_pack, sale_ended
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
@@ -20,12 +20,26 @@ def _finalize_order(db: Session, order: models.Order) -> list[dict]:
 
     pulls_result = []
     drawn_ids: set[int] = set()
+    # Cartas de brinde: 1 a cada R$ 39,99 em miniaturas, somando o pedido (2 minis de 29,99 = 1 carta)
+    bonus_units = []
+    mini_total = 0.0
+    for item in order.items:
+        product = db.get(models.Product, item.product_id)
+        if is_bonus_item(product):
+            mini_total += (item.unit_price or 0) * item.quantity
+            bonus_units += [(item.unit_price or 0, item.id, u) for u in range(item.quantity)]
+    bonus_units.sort(key=lambda x: -x[0])  # as cartas vão primeiro nas minis mais caras
+    bonus = {}
+    for i, card in enumerate(open_bonus_cards(db, bonus_card_count(mini_total))):
+        _, item_id, u = bonus_units[i % len(bonus_units)]
+        bonus.setdefault((item_id, u), []).append(card)
+
     for item in order.items:
         product = db.get(models.Product, item.product_id)
         if not product:
             continue
         for unit_index in range(item.quantity):
-            cards = open_pack(db, product) if product.is_pack else open_bonus_card(db, product)
+            cards = open_pack(db, product) if product.is_pack else bonus.get((item.id, unit_index), [])
             for card in cards:
                 pull = models.CardPull(order_item_id=item.id, unit_index=unit_index, card_id=card.id)
                 db.add(pull)

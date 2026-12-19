@@ -71,15 +71,19 @@ def draw_card(
     return random.choice(cards)
 
 
-CARD_PER_REAIS = 39.0
+CARD_PER_REAIS = 39.99
 
-def open_bonus_card(db: Session, product: models.Product) -> list[models.Card]:
-    """1 carta aleatória a cada R$39 em miniaturas. Automático — sem toggle."""
-    if product.is_pack or product.category != "miniaturas":
-        return []
-    n = int(product.price // CARD_PER_REAIS)
-    if n <= 0:
-        return []
+
+def is_bonus_item(product: models.Product | None) -> bool:
+    return bool(product and not product.is_pack and product.category == "miniaturas")
+
+
+def bonus_card_count(value: float) -> int:
+    """1 carta a cada R$ 39,99 em miniaturas, somando o pedido todo."""
+    return int((value + 0.001) // CARD_PER_REAIS) if value > 0 else 0
+
+
+def open_bonus_cards(db: Session, n: int) -> list[models.Card]:
     cards = []
     for _ in range(n):
         rarity = draw_rarity(db)
