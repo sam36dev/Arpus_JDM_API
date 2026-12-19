@@ -241,6 +241,15 @@ class OrderDelivery(Base):
     sent_at = Column(DateTime, nullable=True)
 
 
+class OrderBonus(Base):
+    """Cartas de brinde de uma compra: 1 a cada R$ 39,99 em produtos, somando tudo
+    (pacotes também). Fica no pedido da compra que recebe as cartas."""
+    __tablename__ = "order_bonus"
+
+    order_id = Column(Integer, ForeignKey("orders.id"), primary_key=True)
+    cards = Column(Integer, nullable=False, default=0)
+
+
 class TestOrder(Base):
     """Pedido marcado como teste pelo admin. Guarda o status de antes para desfazer."""
     __tablename__ = "test_orders"

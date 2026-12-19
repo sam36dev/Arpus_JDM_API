@@ -20,17 +20,23 @@ def _finalize_order(db: Session, order: models.Order) -> list[dict]:
 
     pulls_result = []
     drawn_ids: set[int] = set()
-    # Cartas de brinde: 1 a cada R$ 39,99 em miniaturas, somando o pedido (2 minis de 29,99 = 1 carta)
-    bonus_units = []
-    mini_total = 0.0
-    for item in order.items:
-        product = db.get(models.Product, item.product_id)
-        if is_bonus_item(product):
-            mini_total += (item.unit_price or 0) * item.quantity
-            bonus_units += [(item.unit_price or 0, item.id, u) for u in range(item.quantity)]
-    bonus_units.sort(key=lambda x: -x[0])  # as cartas vão primeiro nas minis mais caras
+    # Cartas de brinde: 1 a cada R$ 39,99 em produtos, somando a compra toda (pacotes também).
+    # A conta é feita no checkout. Pedido antigo, sem essa conta: vale a regra das miniaturas.
+    saved = db.get(models.OrderBonus, order.id)
+    if saved:
+        n_bonus = saved.cards
+    else:
+        n_bonus = bonus_card_count(sum(
+            (item.unit_price or 0) * item.quantity
+            for item in order.items
+            if is_bonus_item(db.get(models.Product, item.product_id))
+        ))
+    bonus_units = sorted(
+        ((item.unit_price or 0, item.id, u) for item in order.items for u in range(item.quantity)),
+        key=lambda x: -x[0],  # as cartas vão primeiro nos itens mais caros
+    )
     bonus = {}
-    for i, card in enumerate(open_bonus_cards(db, bonus_card_count(mini_total))):
+    for i, card in enumerate(open_bonus_cards(db, n_bonus if bonus_units else 0)):
         _, item_id, u = bonus_units[i % len(bonus_units)]
         bonus.setdefault((item_id, u), []).append(card)
 
@@ -39,7 +45,7 @@ def _finalize_order(db: Session, order: models.Order) -> list[dict]:
         if not product:
             continue
         for unit_index in range(item.quantity):
-            cards = open_pack(db, product) if product.is_pack else bonus.get((item.id, unit_index), [])
+            cards = (open_pack(db, product) if product.is_pack else []) + bonus.get((item.id, unit_index), [])
             for card in cards:
                 pull = models.CardPull(order_item_id=item.id, unit_index=unit_index, card_id=card.id)
                 db.add(pull)

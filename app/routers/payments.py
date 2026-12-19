@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..auth import get_current_customer
 from ..database import SessionLocal, get_db
-from ..pack_logic import sale_ended, unit_prices
+from ..pack_logic import bonus_card_count, sale_ended, unit_prices
 from .orders import _finalize_order, grant_gift_packs
 from .shipping import quote_shipping
 
@@ -447,6 +447,12 @@ def payment_checkout(
             method=PICKUP_LABEL if pickup else shipping_name or "Frete grátis",
             price=shipping,
         ))
+
+    # Cartas de brinde: 1 a cada R$ 39,99 em produtos, somando tudo (pacotes também).
+    # Vão no pedido dos produtos físicos; só com pacotes, saem junto com o 1º pacote aberto.
+    bonus = bonus_card_count(subtotal)
+    if bonus:
+        db.add(models.OrderBonus(order_id=(other_order or pack_orders[0]).id, cards=bonus))
 
     db.commit()
 

@@ -75,11 +75,12 @@ CARD_PER_REAIS = 39.99
 
 
 def is_bonus_item(product: models.Product | None) -> bool:
+    """Regra antiga (só miniaturas), usada nos pedidos feitos antes da regra nova."""
     return bool(product and not product.is_pack and product.category == "miniaturas")
 
 
 def bonus_card_count(value: float) -> int:
-    """1 carta a cada R$ 39,99 em miniaturas, somando o pedido todo."""
+    """1 carta a cada R$ 39,99 em produtos, somando a compra toda."""
     return int((value + 0.001) // CARD_PER_REAIS) if value > 0 else 0
 
 
