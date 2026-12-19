@@ -1,3 +1,5 @@
+import re
+
 from sqlalchemy.orm import Session
 
 from .models import Card, Rarity
@@ -84,6 +86,52 @@ def seed_batman_pack(db: Session) -> None:
 
     db.add(SeedFlag(name=BATMAN_PACK_FLAG))
     db.commit()
+
+
+_BATMOBILE = re.compile(r"batm(obile|[oó]vel)", re.IGNORECASE)
+
+
+def is_batmobile(name: str | None) -> bool:
+    return bool(name and _BATMOBILE.search(name))
+
+
+def batman_pack_id(db: Session) -> int | None:
+    """O pacote de cartas da coleção BATMAN (o que dá de brinde nos Batmóveis)."""
+    from sqlalchemy import func
+
+    from .models import Collection, Product, ProductPromo
+
+    row = (
+        db.query(Product.id)
+        .join(ProductPromo, ProductPromo.product_id == Product.id)
+        .join(Collection, Collection.id == ProductPromo.collection_id)
+        .filter(Product.is_pack.is_(True), func.lower(func.trim(Collection.name)) == "batman")
+        .order_by(Product.id)
+        .first()
+    )
+    return row[0] if row else None
+
+
+def seed_batmobile_gifts(db: Session) -> None:
+    """Todo Batmóvel dá 1 Pack Batman. Roda a cada boot e só preenche quem está sem brinde."""
+    from .models import Product, ProductPromo
+
+    pack_id = batman_pack_id(db)
+    if not pack_id:
+        return
+    changed = False
+    for product in db.query(Product).filter(Product.is_pack.isnot(True)).all():
+        if not is_batmobile(product.name):
+            continue
+        promo = db.get(ProductPromo, product.id)
+        if promo and promo.gift_pack_id:
+            continue
+        promo = promo or ProductPromo(product_id=product.id)
+        promo.gift_pack_id = pack_id
+        db.add(promo)
+        changed = True
+    if changed:
+        db.commit()
 
 
 BATMAN_LADDER_FLAG = "pack-batman-lote-30"

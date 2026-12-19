@@ -14,6 +14,7 @@ from .. import models, schemas
 from ..auth import get_current_admin
 from ..database import get_db
 from ..pack_logic import sale_ended, unit_prices
+from ..seed_data import batman_pack_id, is_batmobile
 from .payments import release_expired_charges
 
 router = APIRouter(prefix="/products", tags=["products"])
@@ -213,6 +214,8 @@ PROMO_FIELDS = {"collection_id", "sale_ends_at", "gift_pack_id"}
 def _save_promo(db: Session, product: models.Product, payload: schemas.ProductCreate) -> None:
     collection_id = payload.collection_id if payload.is_pack else None
     gift_pack_id = payload.gift_pack_id if not payload.is_pack else None
+    if not payload.is_pack and not gift_pack_id and is_batmobile(payload.name):
+        gift_pack_id = batman_pack_id(db)  # todo Batmóvel dá 1 Pack Batman
     ends = payload.sale_ends_at
     if ends and ends.tzinfo:
         ends = ends.astimezone(timezone.utc).replace(tzinfo=None)
