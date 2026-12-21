@@ -366,6 +366,84 @@ def customers_list(
     ]
 
 
+@router.get("/customers/{customer_id}/collections")
+def customer_collections(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    _admin: models.AdminUser = Depends(get_current_admin),
+):
+    """Como estão as coleções de um cliente: carta por carta, o que ele tem
+    (e quantas), o que falta, e se já completou ou resgatou o prêmio."""
+    from collections import Counter
+
+    from sqlalchemy.orm import selectinload
+
+    from ..collection_race import exclusive_ids
+    from .cards import card_image_url
+
+    customer = db.get(models.Customer, customer_id)
+    if not customer:
+        raise HTTPException(404, "Cliente não encontrado")
+
+    counts = Counter(
+        card_id for (card_id,) in db.query(models.CardPull.card_id)
+        .join(models.OrderItem, models.CardPull.order_item_id == models.OrderItem.id)
+        .join(models.Order, models.OrderItem.order_id == models.Order.id)
+        .filter(models.Order.customer_id == customer.id)
+    )
+    claimed = {
+        cid for (cid,) in db.query(models.CollectionClaim.collection_id)
+        .filter(models.CollectionClaim.customer_id == customer.id)
+    }
+    winners = {w.collection_id: w.customer_id for w in db.query(models.CollectionWinner)}
+    exclusive = exclusive_ids(db)
+    rarity_order = {r.id: i for i, r in enumerate(db.query(models.Rarity).order_by(models.Rarity.chance.desc()))}
+
+    collections = (
+        db.query(models.Collection)
+        .options(selectinload(models.Collection.cards).selectinload(models.Card.rarity))
+        .order_by(models.Collection.created_at.desc())
+        .all()
+    )
+    out = []
+    for col in collections:
+        if not col.cards:
+            continue
+        cards = sorted(col.cards, key=lambda c: (rarity_order.get(c.rarity_id, 99), c.id))
+        owned = sum(1 for c in cards if counts.get(c.id))
+        winner = winners.get(col.id)
+        out.append({
+            "id": col.id,
+            "name": col.name,
+            "owned": owned,
+            "total": len(cards),
+            "complete": owned == len(cards),
+            "claimed": col.id in claimed,
+            "exclusive": col.id in exclusive,
+            "won": winner == customer.id,
+            "closed_by_other": winner is not None and winner != customer.id,
+            "cards": [
+                {
+                    "id": c.id,
+                    "name": c.name,
+                    "image": card_image_url(c),
+                    "rarity_label": c.rarity.label if c.rarity else c.rarity_id,
+                    "rarity_color": c.rarity.color if c.rarity else None,
+                    "quantity": counts.get(c.id, 0),
+                }
+                for c in cards
+            ],
+        })
+
+    return {
+        "id": customer.id,
+        "name": f"{customer.name} {customer.last_name or ''}".strip(),
+        "plate": customer.plate,
+        "total_cards": sum(counts.values()),
+        "collections": out,
+    }
+
+
 @router.get("/customers/ranking")
 def customers_ranking(
     db: Session = Depends(get_db),
