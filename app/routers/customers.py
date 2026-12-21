@@ -234,7 +234,7 @@ def swap_closed_collection_card(
     return _swap_out(new)
 
 
-FAVORITE_STYLES = {"jdm", "porsche", "ferrari", "outros"}
+FAVORITE_STYLES = {"jdm", "tematico", "porsche", "ferrari", "outros"}
 
 
 class FavoritesIn(BaseModel):
