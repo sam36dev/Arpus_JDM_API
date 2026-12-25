@@ -250,6 +250,19 @@ class CustomerFavorites(Base):
     style = Column(String, nullable=True)  # jdm | porsche | ferrari | outros
 
 
+class RaffleDraw(Base):
+    """Sorteio de placa feito no admin (lives do Instagram). Quem já ganhou não
+    entra nos próximos sorteios enquanto o histórico não for zerado."""
+    __tablename__ = "raffle_draws"
+
+    id = Column(Integer, primary_key=True, index=True)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
+    plate = Column(String, nullable=False)
+    name = Column(String, nullable=False)
+    eligible = Column(Integer, nullable=False)  # quantas placas concorriam
+    drawn_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class OrderBonus(Base):
     """Cartas de brinde de uma compra: 1 a cada R$ 39,99 em produtos, somando tudo
     (pacotes também). Fica no pedido da compra que recebe as cartas."""

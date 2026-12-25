@@ -366,6 +366,83 @@ def customers_list(
     ]
 
 
+# ── Sorteio de placas ────────────────────────────────────────────────────────
+# Concorrem todas as placas com cadastro completo. O sorteio é feito aqui no
+# servidor (não no navegador) e quem já ganhou fica de fora dos próximos.
+RAFFLE_LOCK_MINUTES = 0  # trava entre um sorteio e outro (0 = sem trava, fase de teste)
+
+
+def _full_name(c: models.Customer) -> str:
+    return f"{c.name or ''} {c.last_name or ''}".strip() or "Cliente"
+
+
+def _raffle_pool(db: Session) -> list[models.Customer]:
+    won = {cid for (cid,) in db.query(models.RaffleDraw.customer_id)}
+    return [
+        c for c in db.query(models.Customer)
+        .filter(models.Customer.plate.isnot(None), models.Customer.address_cep.isnot(None))
+        .order_by(models.Customer.id)
+        if c.plate and c.id not in won
+    ]
+
+
+def _raffle_state(db: Session) -> dict:
+    draws = db.query(models.RaffleDraw).order_by(models.RaffleDraw.id.desc()).all()
+    next_at = None
+    if RAFFLE_LOCK_MINUTES and draws:
+        from datetime import timedelta
+        nxt = draws[0].drawn_at + timedelta(minutes=RAFFLE_LOCK_MINUTES)
+        if nxt > datetime.utcnow():
+            next_at = nxt.isoformat() + "Z"
+    return {
+        "lock_minutes": RAFFLE_LOCK_MINUTES,
+        "next_draw_at": next_at,
+        "pool": [{"plate": c.plate, "name": _full_name(c)} for c in _raffle_pool(db)],
+        "history": [
+            {"id": d.id, "plate": d.plate, "name": d.name, "eligible": d.eligible,
+             "drawn_at": d.drawn_at.isoformat() + "Z"}
+            for d in draws
+        ],
+    }
+
+
+@router.get("/raffle")
+def raffle_state(db: Session = Depends(get_db), _admin: models.AdminUser = Depends(get_current_admin)):
+    return _raffle_state(db)
+
+
+@router.post("/raffle/draw")
+def raffle_draw(db: Session = Depends(get_db), _admin: models.AdminUser = Depends(get_current_admin)):
+    import secrets
+
+    # Trava a tabela de sorteios: dois cliques ao mesmo tempo não sorteiam duas vezes
+    if db.bind.dialect.name == "postgresql":
+        db.execute(text("LOCK TABLE raffle_draws IN EXCLUSIVE MODE"))
+    state = _raffle_state(db)
+    if state["next_draw_at"]:
+        raise HTTPException(429, "Aguarde a trava de tempo para sortear de novo")
+    pool = _raffle_pool(db)
+    if not pool:
+        raise HTTPException(400, "Todas as placas com cadastro completo já foram sorteadas. Zere o histórico para recomeçar.")
+    winner = secrets.choice(pool)
+    draw = models.RaffleDraw(customer_id=winner.id, plate=winner.plate, name=_full_name(winner), eligible=len(pool))
+    db.add(draw)
+    db.commit()
+    db.refresh(draw)
+    return {
+        "winner": {"plate": draw.plate, "name": draw.name, "eligible": draw.eligible,
+                   "drawn_at": draw.drawn_at.isoformat() + "Z"},
+        "state": _raffle_state(db),
+    }
+
+
+@router.delete("/raffle/history")
+def raffle_reset(db: Session = Depends(get_db), _admin: models.AdminUser = Depends(get_current_admin)):
+    db.query(models.RaffleDraw).delete(synchronize_session=False)
+    db.commit()
+    return _raffle_state(db)
+
+
 @router.get("/customers/{customer_id}/collections")
 def customer_collections(
     customer_id: int,
