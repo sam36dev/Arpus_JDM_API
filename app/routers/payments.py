@@ -295,6 +295,14 @@ def _confirm_shipping(customer: models.Customer, quantity: int, payload: Checkou
     return option["price"], f"{option['company']} {option['name']}".strip()
 
 
+def _coupon_kind(coupon) -> str:
+    """Cupom de 100% (ou mais) vale como Desconto Total: a Asaas não aceita
+    cobrança de centavos, então o pedido sai grátis direto, sem passar por ela."""
+    if coupon.type == "percent" and (coupon.value or 0) >= 100:
+        return "full_discount"
+    return coupon.type
+
+
 @router.get("/coupon/check")
 def check_coupon(code: str, db: Session = Depends(get_db)):
     """Valida um cupom publicamente — retorna tipo e desconto sem revelar o DB completo."""
@@ -305,7 +313,8 @@ def check_coupon(code: str, db: Session = Depends(get_db)):
     ).first()
     if coupon_obj and (coupon_obj.expires_at is None or coupon_obj.expires_at > datetime.utcnow()):
         has_free_ship = bool(coupon_obj.free_shipping) or coupon_obj.type == "free_shipping"
-        return {"valid": True, "type": coupon_obj.type, "value": coupon_obj.value, "free_shipping": has_free_ship}
+        ctype = _coupon_kind(coupon_obj)
+        return {"valid": True, "type": ctype, "value": coupon_obj.value, "free_shipping": has_free_ship or ctype == "full_discount"}
     return {"valid": False, "type": None, "value": 0, "free_shipping": False}
 
 
@@ -351,7 +360,7 @@ def payment_checkout(
             _models.Coupon.is_active == True,
         ).first()
         if coupon_obj and (coupon_obj.expires_at is None or coupon_obj.expires_at > datetime.utcnow()):
-            if coupon_obj.type == "full_discount":
+            if _coupon_kind(coupon_obj) == "full_discount":
                 full_discount_coupon = True
             elif coupon_obj.type == "free_shipping":
                 free_shipping_coupon = True
